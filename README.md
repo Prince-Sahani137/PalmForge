@@ -15,7 +15,7 @@
   <a href="LICENSE"><img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
 </p>
 
-# PalmForge — your private AI helper, right on your phone
+# PalmForge — your own AI workspace, right on your phone
 
 **PalmForge is an Android app that turns your phone into a personal AI assistant.** You can chat with an AI, save notes it remembers, let an AI helper work on coding projects, and even talk to it from Telegram or WhatsApp.
 
@@ -153,7 +153,7 @@ On the release page, tap the file named **`PalmForge-v0.21.apk`** (or the newest
 3. Pick a model.
 4. Type a message like *"Explain what this app can do in 3 simple sentences"* and tap send.
 
-That is it — you are chatting with AI privately on your phone. 🎉
+That is it — you are chatting with AI from your phone. 🎉
 
 ---
 
