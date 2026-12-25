@@ -31,21 +31,52 @@ there is no foreground service yet.
    `getUpdates` (timeout 20 s). The offset is stored in app preferences.
 4. New pairing code → send `/pair CODE` to the bot in Telegram.
 5. Message the bot. PalmForge publishes the slash-command menu with Telegram's `setMyCommands`.
-   Commands: `/help`, `/new`, `/rename`, `/status`, `/model [number|name]`,
-   `/freemodel [number|name]`, `/provider [number|id]`, `/connect [provider key]`,
+   Commands: `/help`, `/new`, `/rename`, `/status`, `/models`, `/model [number|name]`,
+   `/freemodel [number|name]`, `/provider [number|id]`, `/keys`, `/connect [provider key]`,
    `/disconnect <provider>`, `/opencode`, `/startopencode`, `/stopopencode`,
    `/remember <note>`, `/memory [search]`, `/forget <number>`, `/phone`, `/pair CODE`.
+   Aliases: `/setkey` and `/addkey` → `/connect`; `/delkey` and `/removekey` → `/disconnect`.
+   `getUpdates` subscribes to `message` and `callback_query` so inline buttons work.
 
 Gateway conversations are named "(topic) - telegram" or "(topic) - whatsapp" in the app's chat
 list (the first message is the topic; `/rename Trip planning` changes it).
+
+### Inline model menus and key management
+
+- `/models` (and `/model` with no argument on Telegram) opens a message with **Free** and **Paid**
+  buttons. Menu pages edit the same message in place.
+  - **Free** lists **OpenCode** plus only the connected providers that have confirmed free models
+    (OpenRouter `:free`, Z.ai Flash — same rule as the app's Free only filter). OpenCode's list is
+    filtered the same way. **Paid** lists every connected provider with all of its models, plus
+    OpenCode when available.
+  - Providers are paginated at 12 models per page. Tapping a model calls `choose(provider, model)`
+    and confirms in the edited message. Selecting an OpenCode model stores it in
+    `settings.opencodeModel`, selects Agent mode, and OpenCode uses that exact `providerID/model`
+    ref from then on. Selecting a normal model clears that override.
+  - The **OpenCode** entry is always visible in the tier menu. If the server is not running,
+    tapping it shows a Telegram alert: "OpenCode is not running. Send /startopencode to start it."
+    If it is running, it shows OpenCode's enabled chat models (paginated, Refresh/Back buttons).
+  - Callback data is short (`mm:home`, `mm:tier:f|p`, `mm:p:<tier>:<provider>[:page]`,
+    `mm:s:<tier>:<provider>:<index>`, `mm:o:<tier>[:page]`, `mm:so:<tier>:<index>`), and the
+    model index is validated against the live list when tapped.
+- `/keys` lists connected providers and shows **Remove** buttons with a two-step confirmation
+  (`kk:rm:<id>` then `kk:rm!:<id>`). The message explains `/connect <provider> <api-key>` for
+  adding or updating a key; keys are never displayed. `/connect` validates a new key, saves it to
+  the vault, refreshes the model list and invalidates a running OpenCode server for that provider
+  so the next Agent run restarts with the new key. `/disconnect` removes a key.
+- `/opencode` returns the same OpenCode model menu on Telegram (all models) and the numbered text
+  list on WhatsApp.
+- WhatsApp has no inline buttons, so it keeps the numbered text commands (`/model`,
+  `/freemodel`, `/keys`, `/connect`).
 
 ### Choosing a model or connecting a provider from chat
 
 - `/provider` lists connected providers; `/provider <number|id>` switches provider and selects its
   first listed model (e.g. `/provider 2` or `/provider groq`).
-- `/model` lists the current provider's models (first 40, numbered). `/model <number>` picks one;
-  `/model <part of the name>` matches the full list and asks for more of the name if several match.
-  If the provider has no saved model list, `/model <model-id>` sets the ID as typed.
+- `/model` on WhatsApp lists the current provider's models (first 40, numbered). `/model <number>`
+  picks one; `/model <part of the name>` matches the full list and asks for more of the name if
+  several match. If the provider has no saved model list, `/model <model-id>` sets the ID as typed.
+  On Telegram, `/model` with no argument opens the Free/Paid menu instead.
 - `/connect` explains both ways to add a key. `/connect <provider>` shows the provider's key page.
   `/connect <provider> <key>` checks the key against the provider, saves it in the vault and
   fetches the model list. The key is never audited, logged or echoed, but the message itself stays
@@ -58,8 +89,9 @@ list (the first message is the topic; `/rename Trip planning` changes it).
   picks one.
 - `/opencode` lists the chat models reported by the running OpenCode server (when OpenCode is in
   Agent mode it uses the selected provider/model, mapped to OpenCode's provider id).
-- `/startopencode` starts the OpenCode server in Termux with the selected provider's key
-  (requires Termux + RUN_COMMAND and a saved key). `/stopopencode` stops it.
+- `/startopencode` starts the OpenCode server in Termux (requires Termux + RUN_COMMAND and a saved
+  key). The server receives every saved provider key, plus MCP credentials, through stdin so an
+  OpenCode model from any connected provider can be used. `/stopopencode` stops it.
 
 Limitations: only private-chat text (and captions) is handled; photos, voice and documents get
 "Only text messages are supported." Replies are split at 4000 characters.

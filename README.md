@@ -10,8 +10,8 @@
   <a href="#features"><img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white"></a>
   <a href="#tech-stack"><img alt="Kotlin 2.0" src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white"></a>
   <a href="#tech-stack"><img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white"></a>
-  <img alt="Version 0.20" src="https://img.shields.io/badge/version-0.20-FF8A3D">
-  <img alt="50 unit tests" src="https://img.shields.io/badge/unit%20tests-50%20passing-brightgreen">
+  <img alt="Version 0.21" src="https://img.shields.io/badge/version-0.21-FF8A3D">
+  <img alt="55 unit tests" src="https://img.shields.io/badge/unit%20tests-55%20passing-brightgreen">
   <img alt="Android APK workflow" src="https://img.shields.io/badge/CI-Android%20APK-2088FF?logo=githubactions&logoColor=white">
 </p>
 
@@ -30,7 +30,7 @@ No account. No PalmForge server. Keys, chats and notes stay on the device.
 | **Project Manager** | Create projects from templates, link a device folder through Android's file picker (SAF), browse/edit/upload/download and sync files with conflict detection, run build/test presets, and manage Git branches, remotes, pull and push. |
 | **MCP Marketplace** | Search the official MCP Registry or install curated remote servers. Remote Streamable HTTP only, per-app permission matrix and per-tool overrides, untrusted-output wrapping, and config merge into OpenCode (`mcp.servers`). |
 | **Persistent Memory** | Four categories (user, preference, project, fact), pinning, search, automatic retrieval into chat context, slash commands, and optional one-way Markdown export to an Obsidian folder. |
-| **Messaging Gateway** | Talk to PalmForge from Telegram or WhatsApp with the same model, memory and tools. One-time pairing codes, deny-by-default allowlist, chat commands for models/providers/keys/OpenCode/memory, and project-scoped conversations. |
+| **Messaging Gateway** | Talk to PalmForge from Telegram or WhatsApp with the same model, memory and tools. One-time pairing codes, deny-by-default allowlist, inline **Free / Paid** model menus in Telegram (including OpenCode when it is running), provider key management from chat, chat commands for providers/OpenCode/memory, and project-scoped conversations. |
 | **Full Device Mode** | Live capability diagnostics, launch installed apps, open Android's APK installer, browse SAF folders, and jump to relevant system settings — every action permission-gated. No accessibility service, no root or ADB execution. |
 | **Phone Stats** | A live dashboard with ring gauges for battery, memory and storage, sparkline charts for memory usage, CPU load and battery temperature, and hardware details. |
 
@@ -63,12 +63,14 @@ Supported from Telegram (slash-command menu published automatically) and WhatsAp
 | `/new` | Start a fresh conversation |
 | `/rename <topic>` | Rename the conversation (keeps the channel suffix) |
 | `/status` | Show provider, model and project |
-| `/model [number\|name]` | List models or pick one |
-| `/freemodel [number\|name]` | Show or pick only free models |
+| `/models` | Telegram buttons: **Free** or **Paid** → **OpenCode** (if running) or any connected provider → model list |
+| `/model [number\|name]` | Same Free/Paid menu on Telegram with no argument, or pick a model of the current provider directly |
+| `/freemodel [number\|name]` | Show or pick only free models of the current provider |
 | `/provider [number\|id]` | List connected providers or switch |
-| `/connect [provider key]` | Add a provider key (validated, encrypted, never echoed) |
+| `/keys` | Telegram buttons: list connected providers and remove keys; shows how to add or update one |
+| `/connect <provider> <api-key>` | Add or update a provider key (validated, encrypted, never echoed) |
 | `/disconnect <provider>` | Remove a provider key |
-| `/opencode` | List models reported by the running OpenCode server |
+| `/opencode` | Telegram buttons / list of models reported by the running OpenCode server |
 | `/startopencode` | Start the OpenCode server in Termux |
 | `/stopopencode` | Stop the OpenCode server |
 | `/remember <note>` | Save a memory (`user:`, `pref:`, `project:`, `fact:`) |
@@ -76,7 +78,49 @@ Supported from Telegram (slash-command menu published automatically) and WhatsAp
 | `/forget <number>` | Delete a memory by number |
 | `/phone` | Phone diagnostics snapshot |
 
+### Choosing a model and managing keys from Telegram
+
+`/models` opens two inline buttons: **Free** and **Paid**.
+
+- **Free** lists OpenCode and only the connected providers that have confirmed free models (OpenRouter `:free` models and Z.ai Flash models). OpenCode's own list is filtered to confirmed-free models here too. Tap **OpenCode**: if the server is running you get its models; if it is not running, Telegram shows an alert telling you to send `/startopencode`.
+- **Paid** lists OpenCode and every connected provider with all of their models. The OpenCode entry behaves the same way.
+- Lists are paginated (12 models per page) and update the same message in place. Selecting a model sets it immediately; selecting an OpenCode model switches the chat to Agent mode and makes OpenCode use that exact model. The next OpenCode start receives every saved provider key so any connected provider's model can be used.
+- `/keys` opens a key menu: connected providers are shown with **Remove** buttons (two-step confirmation) and the text explains `/connect <provider> <api-key>` for adding or updating a key. Keys are validated against the provider, encrypted in the vault and never shown, logged, audited or echoed; delete the key message from chat history afterwards. You can also use `/connect`, `/setkey` / `/addkey`, `/disconnect` or `/delkey` / `/removekey`.
+
+WhatsApp has no inline buttons, so it keeps the numbered text commands (`/model`, `/freemodel`, `/keys`, `/connect`).
+
 See [docs/MESSAGING.md](docs/MESSAGING.md) for Telegram bot and WhatsApp Cloud API + relay setup.
+
+---
+
+## If Termux is not installed
+
+Termux is **optional**. PalmForge installs and runs without it, and these parts still work:
+
+- **Chat & Providers** — streaming chat, model picker, chats and history.
+- **Memory** — notes, search, retrieval and Obsidian export.
+- **Messaging Gateway** — Telegram/WhatsApp chat, pairings, model menus and key management.
+- **Phone Stats** — live battery, memory, storage and chart dashboard.
+- **Device Mode** — diagnostics, browsing SAF folders, launching installed apps, APK installer and system shortcuts. The Termux capability is shown as unavailable and the OpenCode status reads `Termux is not installed`.
+
+These parts need Termux and will show an error or guidance instead of running:
+
+- **OpenCode Agent** — the status line shows `Termux is not installed`; `/startopencode` in chat replies that Termux is required. Nothing is executed automatically without Termux.
+- **Project Manager** — project creation, templates, file sync, Git actions and workspace copies run through Termux's `RUN_COMMAND` service, so they cannot run until Termux is installed and permitted.
+- **Setup → OpenCode installer** — the install script and `RUN_COMMAND` permission are Termux features.
+
+To enable the Termux-backed features:
+
+1. Install **Termux from F-Droid** (do not use the outdated Play Store build): <https://f-droid.org/packages/com.termux/>.
+2. Open Termux once and run:
+   ```bash
+   pkg update && pkg install bash git
+   mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings
+   ```
+3. In PalmForge open **Device mode → Termux** and grant `RUN_COMMAND` (or allow it in Android Settings → Apps → PalmForge → Additional permissions).
+4. Go to **Setup → OpenCode** and tap **Install OpenCode** (it installs Debian via `proot-distro` and `@opencode/cli` inside Termux, or reuses an existing `opencode`).
+
+Without Termux, Termux-backed actions fail or show that Termux is missing instead of running.
 
 ---
 
@@ -129,7 +173,7 @@ Add four repository secrets (Settings → Secrets and variables → Actions, or 
 Then publish a release:
 
 ```bash
-git tag v0.20 && git push origin v0.20
+git tag v0.21 && git push origin v0.21
 ```
 
 For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_PASSWORD`, `PALMFORGE_KEY_ALIAS` and `PALMFORGE_KEY_PASSWORD` and run `./gradlew assembleRelease`. Without them the workflow still builds the debug APK, and tag releases fail with a reminder to add the secrets.
@@ -138,9 +182,10 @@ For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_
 
 1. Open **Settings** and paste an API key for any provider (or add a custom OpenAI-compatible endpoint). Keys are encrypted on save.
 2. Pick a model from the header chip. Use **Free only** to filter confirmed-free models.
-3. Optional: open **Setup → OpenCode**, install OpenCode in Termux, and switch a chat to Agent mode.
-4. Optional: create a project, link a SAF folder, and open **Messaging** to connect Telegram or WhatsApp.
-5. Open **Device mode** for diagnostics and capability setup, or tap **Phone** in the drawer for live stats.
+3. Optional: open **Setup → OpenCode**, install OpenCode in Termux, and switch a chat to Agent mode. Without Termux, use the **Chat** mode instead — see [If Termux is not installed](#if-termux-is-not-installed).
+4. Optional: on Telegram send `/models` to browse Free and Paid models with buttons, or `/keys` to manage API keys from chat.
+5. Optional: create a project, link a SAF folder, and open **Messaging** to connect Telegram or WhatsApp.
+6. Open **Device mode** for diagnostics and capability setup, or tap **Phone** in the drawer for live stats.
 
 ---
 
@@ -153,7 +198,7 @@ For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_
 - **Networking:** `HttpURLConnection` against OpenAI-compatible APIs, OpenCode's local HTTP/SSE server, Telegram Bot API, WhatsApp Graph API and MCP Streamable HTTP
 - **Agent runtime:** Termux `RUN_COMMAND` service; OpenCode 2.x; `assets/project.sh` for workspace and Git operations
 - **WhatsApp relay:** Cloudflare Worker (`relay/whatsapp-relay.js`) with KV inbox
-- **Tests:** JUnit 4 (50 tests covering permissions, MCP, memory, messaging, device logic and helpers)
+- **Tests:** JUnit 4 (55 tests covering permissions, MCP, memory, messaging, Telegram menu callbacks, device logic and helpers)
 
 ### Project layout
 
@@ -185,12 +230,12 @@ docs/                            Status, messaging guide, assets
 
 ## Status & Testing
 
-**Version 0.20** — all six planned stages (shared foundation + five modules) are implemented and the debug APK has been smoke-tested on a OnePlus CPH2381 (Android 14 / API 34): launch with existing chats preserved, drawer, Messaging, Memory, Integrations, Device Mode and live diagnostics.
+**Version 0.21** — adds Telegram inline Free/Paid model menus, OpenCode model selection from chat, key management via `/keys` and `/connect` updates, and the Termux-absent guide above. All six planned stages (shared foundation + five modules) are implemented; the 0.20 debug APK was smoke-tested on a OnePlus CPH2381 (Android 14 / API 34): launch with existing chats preserved, drawer, Messaging, Memory, Integrations, Device Mode and live diagnostics. The 0.21 Telegram menus are unit-tested; live button taps need a paired Telegram chat.
 
 Honest limits:
 
-- **50 JVM unit tests pass** (`./gradlew testDebugUnitTest`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
-- **Not yet exercised with live credentials:** Telegram/WhatsApp delivery, MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
+- **55 JVM unit tests pass** (`./gradlew testDebugUnitTest`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
+- **Not yet exercised with live credentials:** live Telegram inline-button taps and key updates from chat (the parsing, menus and callbacks are unit-tested), WhatsApp delivery, MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
 - Gateways run inside the app process (no foreground service yet), so Android may stop them when the app is closed.
 - OpenCode's Android support depends on the Termux/Debian environment; Android does not allow reading per-core CPU usage, so CPU load uses the 1-minute load average divided by core count.
 - Custom providers require a base URL and must be added in Settings (not via chat).

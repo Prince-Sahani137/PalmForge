@@ -25,6 +25,10 @@ class Settings(context: Context) {
     var customUrl: String
         get() = p.getString("custom_url", "")!!
         set(v) = p.edit().putString("custom_url", v).apply()
+    /** Exact model chosen from OpenCode's own model menu in Telegram/WhatsApp; empty means derive it from provider/model. */
+    var opencodeModel: String
+        get() = p.getString("opencode_model", "")!!
+        set(v) = p.edit().putString("opencode_model", v).apply()
 
     init {
         // Versions up to 0.6 kept a single URL and key.

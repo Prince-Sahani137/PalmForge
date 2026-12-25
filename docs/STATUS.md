@@ -133,3 +133,28 @@ Database version 9 with additive migrations only (v5 permissions/jobs/workspaces
 ### Not verified
 - 0.20 debug APK installed on a OnePlus CPH2381 (Android 14, API 34) over adb. Smoke-tested: app launch with existing chats kept, drawer, Messaging, Memory, Integrations and Device Mode pages render; live diagnostics on the phone read real values (Termux installed with RUN_COMMAND, battery, network, storage). Fixed after the first device run: ChatModel initialized `pairCodes` before its backing property (startup crash), and Device Mode needed `ACCESS_NETWORK_STATE` (crash opening diagnostics).
 - Still not exercised on the phone: Telegram/WhatsApp with real credentials, MCP discovery/tool calls, SAF folder browsing/sync, APK installer, app launch approval, project operations, Obsidian export, FTS5 migration. No live MCP, Telegram or WhatsApp server tested. Security review of the new network and SAF code is still pending.
+
+
+## 0.21 — Telegram model menus and key management (55 unit tests pass)
+
+- `/models` (and `/model` with no argument on Telegram) opens inline **Free** / **Paid** buttons.
+  Free shows only confirmed free models per connected provider (OpenRouter `:free`, Z.ai Flash);
+  Paid shows all models from connected providers. Both tier menus include an **OpenCode** entry:
+  when the server is running it lists OpenCode's chat models (free tier filters them to confirmed
+  free refs); when it is not running, tapping it shows an alert to send `/startopencode`.
+  Provider/model lists are paginated (12 per page) and edit the same message.
+- Selecting an OpenCode model stores `settings.opencodeModel` and selects Agent mode; `sendAgent`
+  uses that ref and `startServer` now passes all saved provider keys on stdin (never argv).
+  Choosing a regular model clears the OpenCode override.
+- `/keys` lists connected providers with two-step **Remove** buttons and explains `/connect`;
+  `/connect` adds or updates a key, validates it, refreshes models and invalidates a running
+  OpenCode server for that provider. `/setkey`, `/addkey`, `/delkey`, `/removekey` aliases added.
+  Telegram `getUpdates` now subscribes to `callback_query`; `TelegramApi` sends inline keyboards,
+  edits menu messages, and answers callback queries (toast or modal alert).
+- Bot command menu (`setMyCommands`) includes `/models` and `/keys`.
+- Unit tests added for callback parsing, free/paid tier filtering, pagination and callback data
+  limits, OpenCode free filtering, key menu text/buttons, and command aliases.
+- README updated with the Telegram menu flow and an "If Termux is not installed" section.
+- Not verified live: real Telegram button taps and `/keys` removal from a device; covered by JVM
+  tests and compilation, not instrumented UI tests. The Termux-absent UI audit items from the
+  previous review are still open (deferred).

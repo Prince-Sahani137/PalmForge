@@ -26,19 +26,23 @@ class MessagingTest {
         assertEquals("/pair" to "ABCD", messagingCommand("/pair@PalmForgeBot ABCD"))
         assertEquals("/status" to "", messagingCommand("/STATUS"))
         assertEquals("/foo" to "bar", messagingCommand("/foo bar"))
-        assertEquals("/model" to "", messagingCommand("/models"))
+        assertEquals("/models" to "", messagingCommand("/models"))
+        assertEquals("/models" to "free", messagingCommand("/models@PalmForgeBot free"))
         assertEquals("/model" to "free", messagingCommand("/model@PalmForgeBot free"))
+        assertEquals("/keys" to "", messagingCommand("/apikeys"))
+        assertEquals("/connect" to "google AIza-x", messagingCommand("/setkey google AIza-x"))
+        assertEquals("/disconnect" to "groq", messagingCommand("/delkey groq"))
         assertEquals("/provider" to "2", messagingCommand("/providers 2"))
         assertEquals("/connect" to "google AIza-x", messagingCommand("/connect google AIza-x"))
         assertNull(messagingCommand("hello /pair"))
         assertNull(messagingCommand("/etc/hosts"))
         val help = helpReply("telegram")
-        for (c in listOf("/model", "/provider", "/connect", "/disconnect", "/new", "/remember", "/memory", "/forget", "/status", "/phone")) {
+        for (c in listOf("/models", "/model", "/provider", "/keys", "/connect", "/disconnect", "/new", "/remember", "/memory", "/forget", "/status", "/phone")) {
             assertTrue("help missing $c", help.contains(c))
         }
         assertTrue(TELEGRAM_COMMANDS.isNotEmpty())
-        assertTrue(TELEGRAM_COMMANDS.all { it.first.matches(Regex("[a-z]+")) && it.second.isNotBlank() })
-        assertTrue(TELEGRAM_COMMANDS.any { it.first == "model" } && TELEGRAM_COMMANDS.any { it.first == "connect" })
+        assertTrue(TELEGRAM_COMMANDS.all { it.first.matches(Regex("[a-z0-9_]+")) && it.second.isNotBlank() })
+        assertTrue(listOf("models", "model", "keys", "connect").all { c -> TELEGRAM_COMMANDS.any { it.first == c } })
         assertTrue(pairingReply(true, false).contains("Paired"))
         assertFalse(pairingReply(false, false).contains("Paired"))
         assertTrue(pairingReply(false, true).contains("already paired"))
@@ -150,6 +154,119 @@ class MessagingTest {
         val long = gatewayChatTitle("x".repeat(80), "telegram")
         assertEquals(48 + 1 + " - telegram".length, long.length) // 48 chars + … + " - telegram"
         assertTrue(long.endsWith("… - telegram"))
+    }
+
+    @Test fun telegramCallbackQueriesAreParsed() {
+        val body = """{"ok":true,"result":[
+          {"update_id":20,"callback_query":{"id":"cb1","from":{"id":7,"first_name":"Prince","is_bot":false},
+            "message":{"message_id":55,"chat":{"id":7}},"data":"mm:tier:f"}},
+          {"update_id":21,"callback_query":{"id":"cb2","from":{"id":8,"is_bot":true},
+            "message":{"message_id":56,"chat":{"id":8}},"data":"mm:home"}},
+          {"update_id":22,"callback_query":{"id":"cb3","from":{"id":9},"message":{"message_id":57,"chat":{"id":9}}}}
+        ]}"""
+        val list = parseTelegramUpdates(body)
+        assertEquals(1, list.size)
+        val u = list.single()
+        assertEquals(TG, u.channel)
+        assertEquals("7", u.chatId)
+        assertEquals("55", u.messageId)
+        assertEquals("cb1", u.callbackId)
+        assertEquals("mm:tier:f", u.callbackData)
+        assertEquals("", u.text)
+    }
+
+    @Test fun modelMenusSplitFreeAndPaid() {
+        val connected = listOf(
+            providerFor("openrouter") to listOf("deepseek/deepseek-chat", "google/gemma-4-26b:free", "meta/llama:free"),
+            providerFor("openai") to listOf("gpt-5", "gpt-5-mini"),
+            providerFor("zai") to listOf("glm-4.7-flash", "glm-4.6"),
+            providerFor("groq") to listOf("llama-3.3-70b"),
+        )
+        val free = tierEntries(connected, true)
+        assertEquals(listOf("openrouter", "zai"), free.map { it.provider.id })
+        assertEquals(listOf("google/gemma-4-26b:free", "meta/llama:free"), free[0].models)
+        assertEquals(listOf("glm-4.7-flash"), free[1].models)
+        val paid = tierEntries(connected, false)
+        assertEquals(4, paid.size)
+        assertTrue(paid[0].models.contains("deepseek/deepseek-chat"))
+
+        val home = modelHomeReply()
+        assertEquals(listOf("Free", "Paid"), home.buttons.single().map { it.text })
+        assertEquals(listOf(ModelMenus.FREE, ModelMenus.PAID), home.buttons.single().map { it.data })
+
+        val tier = modelTierReply(true, free, openCodeRunning = false, currentProvider = "openrouter", currentModel = "meta/llama:free")
+        val buttons = tier.buttons.flatten()
+        assertTrue(buttons.any { it.text.startsWith("OpenCode") && it.data == "mm:o:f" })
+        assertTrue(buttons.any { it.text == "OpenRouter (2) · current" && it.data == "mm:p:f:openrouter" })
+        assertFalse(buttons.any { it.text.startsWith("OpenAI") })
+        assertTrue(tier.text.contains("Only confirmed free models"))
+        assertTrue(tier.text.contains("OpenCode is not running") || tier.text.contains("it must be running"))
+
+        val emptyTier = modelTierReply(false, emptyList(), openCodeRunning = false, currentProvider = "", currentModel = "")
+        assertTrue(emptyTier.text.contains("No providers are connected yet"))
+        assertTrue(emptyTier.buttons.flatten().any { it.data == "mm:o:p" })
+    }
+
+    @Test fun modelMenuPagesAndButtonsFitTelegramLimits() {
+        val many = (1..30).map { "provider/model-with-a-long-name-$it" }
+        val first = providerModelsReply(true, providerFor("openrouter"), many, "", "", 0)
+        assertEquals(MENU_PAGE, first.buttons.filter { it.size == 1 && it[0].data.startsWith("mm:s:") }.size)
+        assertTrue(first.text.contains("Page 1 of 3"))
+        assertTrue(first.buttons.flatten().any { it.text == "Next ›" && it.data == "mm:p:f:openrouter:1" })
+        assertFalse(first.buttons.flatten().any { it.text == "‹ Prev" })
+        val selected = first.buttons.flatten().first { it.data.startsWith("mm:s:") }
+        assertEquals("mm:s:f:openrouter:0", selected.data)
+
+        val second = providerModelsReply(true, providerFor("openrouter"), many, "openrouter", many[15], 1)
+        assertTrue(second.buttons.flatten().any { it.data == "mm:s:f:openrouter:12" })
+        assertTrue(second.buttons.flatten().any { it.text == "✓ ${many[15]}" && it.data == "mm:s:f:openrouter:15" })
+        assertTrue(second.buttons.flatten().any { it.text == "‹ Prev" && it.data == "mm:p:f:openrouter" })
+        val last = providerModelsReply(true, providerFor("openrouter"), many, "", "", 99)
+        assertTrue(last.text.contains("Page 3 of 3"))
+        assertFalse(last.buttons.flatten().any { it.text == "Next ›" })
+        assertTrue(providerModelsReply(true, providerFor("groq"), emptyList(), "", "").text.contains("no model list saved") ||
+            providerModelsReply(true, providerFor("groq"), emptyList(), "", "").text.contains("no models marked Free"))
+    }
+
+    @Test fun openCodeMenuOnlyShowsFreeModelsInFreeTier() {
+        val models = listOf(
+            "openrouter/google/gemma-4-26b:free" to "Gemma",
+            "openrouter/deepseek/deepseek-chat" to "DeepSeek",
+            "zhipuai/glm-4.7-flash" to "GLM Flash",
+            "openai/gpt-5" to "GPT-5",
+        )
+        assertEquals(listOf("openrouter/google/gemma-4-26b:free", "zhipuai/glm-4.7-flash"),
+            openCodeTierModels(models, true).map { it.first })
+        assertEquals(4, openCodeTierModels(models, false).size)
+        val freeMenu = openCodeMenuReply(true, models, "zhipuai/glm-4.7-flash")
+        assertTrue(freeMenu.text.contains("OpenCode · free models (2)"))
+        assertTrue(freeMenu.buttons.flatten().any { it.text.startsWith("✓ zhipuai/glm-4.7-flash") && it.data == "mm:so:f:1" })
+        assertFalse(freeMenu.buttons.flatten().any { it.text.contains("GPT-5") })
+        val paidMenu = openCodeMenuReply(false, models, "")
+        assertTrue(paidMenu.text.contains("all models (4)"))
+        assertTrue(paidMenu.buttons.flatten().any { it.data == "mm:so:p:3" })
+        assertTrue(openCodeMenuReply(true, listOf("openai/gpt-5" to "GPT"), "").text.contains("no confirmed free models"))
+    }
+
+    @Test fun keyMenuListsProvidersWithoutShowingKeys() {
+        val connected = listOf(providerFor("openrouter"), providerFor("groq"))
+        val reply = keysReply(connected)
+        assertTrue(reply.text.contains("Connected: OpenRouter (openrouter), Groq (groq)"))
+        assertTrue(reply.text.contains("/connect <provider> <api-key>"))
+        val buttons = reply.buttons.flatten()
+        assertEquals(listOf("kk:rm:openrouter", "kk:rm:groq"), buttons.map { it.data })
+        assertTrue(buttons.all { it.text.startsWith("Remove ") })
+        assertTrue(keysReply(emptyList()).text.contains("No providers are connected yet"))
+        val confirm = keyRemoveConfirmReply(providerFor("groq"))
+        assertEquals(listOf("kk:rm!:groq", KeyMenus.LIST), confirm.buttons.single().map { it.data })
+        assertTrue(confirm.text.contains("Remove Groq's API key"))
+
+        // Every callback the menus can emit fits Telegram's 64-byte callback_data limit.
+        val all = listOf(ModelMenus.HOME, ModelMenus.FREE, ModelMenus.PAID, KeyMenus.LIST,
+            ModelMenus.provider("f", "huggingface", 99), ModelMenus.select("p", "huggingface", 999),
+            ModelMenus.openCode("f", 99), ModelMenus.openCodeSelect("p", 999),
+            KeyMenus.remove("huggingface"), KeyMenus.removeConfirm("huggingface"))
+        assertTrue(all.all { it.toByteArray().size <= 64 })
     }
 
     @Test fun botTokensAreRedactedFromErrors() {

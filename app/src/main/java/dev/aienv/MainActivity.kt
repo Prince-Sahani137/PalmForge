@@ -248,8 +248,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         starting = true; failed = false
         RuntimeSupervisor.set(RuntimeComponent.OPENCODE, "Starting")
         val r = runCatching {
+            // Give OpenCode every saved provider key so its own model picker can use any connected provider.
             val keys = listOf(
-                KEY_ENV[id]?.takeIf { id in keyed }?.let { "$it=${settings.key(id)}" }.orEmpty(),
+                KEY_ENV.entries.filter { settings.hasKey(it.key) && settings.key(it.key).isNotEmpty() }
+                    .joinToString("\n") { (pid, env) -> "$env=${settings.key(pid)}" },
                 mcpEnvForOpenCode(),
             ).filter { it.isNotEmpty() }.joinToString("\n")
             val folder = project?.slug ?: "default"
@@ -291,7 +293,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         busy = true; stopped = false; notice = "OpenCode is working…"
         val chat = store.chat
         val history = messages.drop(messages.indexOfLast { it.model == COMPACT }.coerceAtLeast(0))
-        val use = agentRef(providerId, model)
+        val use = settings.opencodeModel.ifEmpty { agentRef(providerId, model) }
         val notes = memoryBlock(retrieveMemories(store.facts(), text))
         viewModelScope.launch {
             // A healthy server is reused. It restarts only for another provider or a changed key.
@@ -684,7 +686,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 backoff = 2000L
                 for (u in updates) {
                     settings.telegramOffset = maxOf(settings.telegramOffset, u.updateId + 1)
-                    handleIncoming(u) { chatId, text -> api.sendMessage(chatId, text) }
+                    handleIncoming(u,
+                        send = { chatId, reply -> api.sendMessage(chatId, reply) },
+                        edit = { chatId, messageId, reply -> api.editMessage(chatId, messageId, reply) },
+                        ack = { callbackId, reply -> api.answerCallback(callbackId, reply) })
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -740,7 +745,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     backoff = 3000L
                     for (m in msgs) {
                         if (m.seq > settings.whatsappCursor) settings.whatsappCursor = m.seq
-                        handleIncoming(m) { _, text -> api.sendText(m.chatId, text) }
+                        handleIncoming(m, send = { chatId, reply -> api.sendText(chatId, reply.text) })
                     }
                     if (whatsappRelay === relay) whatsappRelay = null
                 } else {
@@ -758,7 +763,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun handleIncoming(msg: IncomingMessage, send: (String, String) -> Unit) {
+    private suspend fun handleIncoming(
+        msg: IncomingMessage,
+        send: (String, GatewayReply) -> Unit,
+        edit: (String, String, GatewayReply) -> Unit = { _, _, _ -> },
+        ack: (String, GatewayReply) -> Unit = { _, _ -> },
+    ) {
         val channel = msg.channel
         val text = msg.text.trim()
         if (!store.isPeerAllowed(channel, msg.chatId)) {
@@ -776,15 +786,28 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     store.audit("", "messaging.pairfail", "$channel rejected pairing from ${msg.chatId}")
                 }
-                runCatching { send(msg.chatId, pairingReply(ok, false)) }
+                runCatching { send(msg.chatId, GatewayReply(pairingReply(ok, false))) }
             } else {
                 val key = "$channel:${msg.chatId}"
                 val now = System.currentTimeMillis()
                 if (now - (unknownReplies[key] ?: 0L) > 5 * 60_000L) {
                     unknownReplies[key] = now
-                    runCatching { send(msg.chatId, PRIVATE_BOT_REPLY) }
+                    runCatching { send(msg.chatId, GatewayReply(PRIVATE_BOT_REPLY)) }
                 }
                 store.audit("", "messaging.blocked", "$channel message from unpaired ${msg.chatId}")
+            }
+            return
+        }
+        // Inline button taps from the /models and /keys menus edit the same message.
+        if (msg.callbackData.isNotEmpty()) {
+            val reply = gatewayCallback(channel, msg)
+            if (msg.callbackId.isNotEmpty()) runCatching { ack(msg.callbackId, reply) }
+            if (reply.text.isNotEmpty()) {
+                val r = runCatching {
+                    if (msg.messageId.isNotEmpty()) edit(msg.chatId, msg.messageId, reply) else send(msg.chatId, reply)
+                }
+                if (r.isFailure) store.audit(store.linkFor(channel, msg.chatId)?.projectId.orEmpty(), "messaging.sendfail",
+                    "${msg.channel} to ${msg.chatId}: ${redact(r.exceptionOrNull()?.message ?: "failed")}")
             }
             return
         }
@@ -795,7 +818,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (text.isEmpty()) {
-            runCatching { send(msg.chatId, "Only text messages are supported.") }
+            runCatching { send(msg.chatId, GatewayReply("Only text messages are supported.")) }
             return
         }
         store.audit(projectId, "messaging.in", "$channel message from ${msg.chatId}")
@@ -803,19 +826,29 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Sends a reply in chunks and records delivery failures without logging message content. */
-    private fun deliver(msg: IncomingMessage, reply: String, send: (String, String) -> Unit) {
+    private fun deliver(msg: IncomingMessage, reply: String, send: (String, GatewayReply) -> Unit) =
+        deliver(msg, GatewayReply(reply), send)
+
+    /** Sends text chunks; inline buttons ride on the last chunk. */
+    private fun deliver(msg: IncomingMessage, reply: GatewayReply, send: (String, GatewayReply) -> Unit) {
         val proj = store.linkFor(msg.channel, msg.chatId)?.projectId.orEmpty()
         var delivered = 0
-        for (c in splitMessage(reply, 4000)) {
-            val r = runCatching { send(msg.chatId, c) }
+        val chunks = splitMessage(reply.text, 4000)
+        for ((i, c) in chunks.withIndex()) {
+            val part = GatewayReply(c, if (i == chunks.lastIndex) reply.buttons else emptyList())
+            val r = runCatching { send(msg.chatId, part) }
             if (r.isSuccess) delivered++ else store.audit(proj, "messaging.sendfail",
                 "${msg.channel} to ${msg.chatId}: ${redact(r.exceptionOrNull()?.message ?: "failed")}")
         }
         if (delivered == 0) store.audit(proj, "messaging.undelivered", "${msg.channel} reply to ${msg.chatId} was not delivered")
     }
 
-    /** Runs a slash command from a paired chat and returns the reply text. */
-    private suspend fun gatewayCommand(channel: String, msg: IncomingMessage, cmd: Pair<String, String>): String {
+    /** Connected providers with their saved model list (or catalogue fallback). */
+    private fun connectedModelLists(): List<Pair<ProviderInfo, List<String>>> =
+        CATALOG.filter { settings.hasKey(it.id) }.map { it to settings.models(it.id).ifEmpty { knownModels(it.id) } }
+
+    /** Runs a slash command from a paired chat and returns the reply (text plus optional buttons). */
+    private suspend fun gatewayCommand(channel: String, msg: IncomingMessage, cmd: Pair<String, String>): GatewayReply {
         val arg = cmd.second
         val link = store.linkFor(channel, msg.chatId)
         val conv = link?.conversationId.orEmpty()
@@ -823,133 +856,225 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val connected = CATALOG.filter { settings.hasKey(it.id) }
         val currentProvider = providerId.ifEmpty { settings.provider }
         val currentModel = model.ifEmpty { settings.model }
+        val buttons = channel == TG
+        fun text(s: String, rows: List<List<MenuButton>> = emptyList()) = GatewayReply(s, if (buttons) rows else emptyList())
         return when (cmd.first) {
-            "/pair" -> pairingReply(false, true)
-            "/help" -> helpReply(channel)
+            "/pair" -> text(pairingReply(false, true))
+            "/help" -> text(helpReply(channel))
             "/new" -> {
                 store.saveLink(MessagingLink(channel, msg.chatId, newGatewayConversation(channel, msg.chatId), proj))
                 refreshMessaging()
-                "Started a new conversation."
+                text("Started a new conversation.")
             }
             "/rename" -> {
-                if (arg.isBlank()) return "Type the new topic after /rename, e.g. /rename Trip planning."
+                if (arg.isBlank()) return text("Type the new topic after /rename, e.g. /rename Trip planning.")
                 val title = gatewayChatTitle(arg, channel)
                 store.rename(conv, title)
                 withContext(Dispatchers.Main.immediate) { refreshChats() }
-                "Renamed to \"$title\". /new starts a fresh conversation."
+                text("Renamed to \"$title\". /new starts a fresh conversation.")
             }
-            "/status" -> gatewayStatus(channel, msg.chatId)
-            "/provider" -> {
-                if (arg.isBlank()) return providerListReply(connected, currentProvider)
-                if (arg.toIntOrNull() != null) {
-                    val p = pickProvider(arg, connected)
-                        ?: return "No connected provider number ${arg.trim()}. Send /provider to see the list."
-                    return switchGatewayProvider(p)
-                }
-                val matches = matchProviders(arg, connected)
-                when {
-                    matches.size == 1 -> switchGatewayProvider(matches[0])
-                    matches.size > 1 -> "Which provider? " + matches.joinToString(", ") { "${it.name} (${it.id})" } + ". Send /provider <id>."
-                    else -> {
-                        val all = matchProviders(arg, CATALOG)
-                        if (all.size == 1) "${all[0].name} (${all[0].id}) is not connected. Send /connect ${all[0].id} <key> or add the key in PalmForge → Settings."
-                        else "No connected provider matches \"${arg.trim()}\". Send /provider to see the list, or /connect to add one."
-                    }
-                }
-            }
-            "/model" -> {
+            "/status" -> text(gatewayStatus(channel, msg.chatId))
+            "/models", "/model" -> {
+                // /models and /model with no argument open the Free / Paid menu on Telegram, even before a key is connected.
+                if (arg.isBlank() && buttons) return modelHomeReply()
                 val p = connected.firstOrNull { it.id == currentProvider }
-                    ?: return if (connected.isEmpty()) "No provider is connected yet. Send /connect to see how to add a key."
-                    else "The current provider ($currentProvider) is not connected. Send /provider to choose one of: " + connected.joinToString(", ") { it.id }
+                    ?: return text(if (connected.isEmpty()) "No provider is connected yet. Send /keys or /connect to see how to add a key."
+                    else "The current provider ($currentProvider) is not connected. Send /provider to choose one of: " + connected.joinToString(", ") { it.id })
                 val all = settings.models(p.id).ifEmpty { knownModels(p.id) }
-                if (arg.isBlank()) return modelListReply(p, all, currentModel)
+                if (arg.isBlank()) return text(modelListReply(p, all, currentModel))
                 val pool = if (arg.trim().toIntOrNull() != null) all.take(GATEWAY_MODEL_LIMIT) else all
                 when (val picked = pickModel(arg, pool)) {
                     is PickResult.Ok -> {
                         withContext(Dispatchers.Main.immediate) { choose(p.id, picked.value) }
                         store.audit("", "messaging.model", "${p.id} / ${picked.value}")
-                        "Model: ${picked.value} (${p.name})."
+                        text("Model: ${picked.value} (${p.name}).")
                     }
-                    is PickResult.Ambiguous -> "Several models match \"${arg.trim()}\":\n" +
+                    is PickResult.Ambiguous -> text("Several models match \"${arg.trim()}\":\n" +
                         picked.options.take(8).joinToString("\n") { "- $it" } +
                         (if (picked.options.size > 8) "\n…and ${picked.options.size - 8} more" else "") +
-                        "\nSend /model followed by more of the name."
+                        "\nSend /model followed by more of the name, or /models to browse.")
                     is PickResult.None -> {
                         if (all.isEmpty() && arg.trim().toIntOrNull() == null) {
                             // No model list was saved for this provider, so accept the model ID as typed.
                             val chosen = arg.trim()
                             withContext(Dispatchers.Main.immediate) { choose(p.id, chosen) }
                             store.audit("", "messaging.model", "${p.id} / $chosen")
-                            "Model: $chosen (${p.name})."
-                        } else picked.message
+                            text("Model: $chosen (${p.name}).")
+                        } else text(picked.message)
                     }
                 }
             }
             "/freemodel" -> {
                 val p = connected.firstOrNull { it.id == currentProvider }
-                    ?: return if (connected.isEmpty()) "No provider is connected yet. Send /connect to see how to add a key."
-                    else "The current provider ($currentProvider) is not connected. Send /provider to choose one of: " + connected.joinToString(", ") { it.id }
+                    ?: return text(if (connected.isEmpty()) "No provider is connected yet. Send /keys or /connect to see how to add a key."
+                    else "The current provider ($currentProvider) is not connected. Send /provider to choose one of: " + connected.joinToString(", ") { it.id })
                 val all = settings.models(p.id).ifEmpty { knownModels(p.id) }
                 val free = freeModels(p.id, all)
-                if (arg.isBlank() || free.isEmpty()) return freeModelListReply(p, free, currentModel)
+                if (arg.isBlank() || free.isEmpty()) return text(freeModelListReply(p, free, currentModel))
                 val pool = if (arg.trim().toIntOrNull() != null) free.take(GATEWAY_MODEL_LIMIT) else free
                 when (val picked = pickModel(arg, pool)) {
                     is PickResult.Ok -> {
                         withContext(Dispatchers.Main.immediate) { choose(p.id, picked.value) }
                         store.audit("", "messaging.model", "${p.id} / ${picked.value} (free)")
-                        "Model: ${picked.value} (${p.name}, free)."
+                        text("Model: ${picked.value} (${p.name}, free).")
                     }
-                    is PickResult.Ambiguous -> "Several free models match \"${arg.trim()}\":\n" +
+                    is PickResult.Ambiguous -> text("Several free models match \"${arg.trim()}\":\n" +
                         picked.options.take(8).joinToString("\n") { "- $it" } +
                         (if (picked.options.size > 8) "\n…and ${picked.options.size - 8} more" else "") +
-                        "\nSend /freemodel followed by more of the name."
-                    is PickResult.None -> picked.message.replace("/model", "/freemodel")
+                        "\nSend /freemodel followed by more of the name, or /models to browse.")
+                    is PickResult.None -> text(picked.message.replace("/model", "/freemodel"))
                 }
             }
-            "/opencode" -> {
-                if (!Agent.ready) return "OpenCode is not running. Send /startopencode to start it."
-                val result = withContext(Dispatchers.IO) { runCatching { Agent.models() } }
-                val models = result.getOrNull()
-                    ?: return "Could not read OpenCode models: ${redact(result.exceptionOrNull()?.message ?: "unknown error")}. Try /startopencode."
-                openCodeListReply(models, agentRef(currentProvider, currentModel))
+            "/provider" -> {
+                if (arg.isBlank()) return text(providerListReply(connected, currentProvider))
+                if (arg.toIntOrNull() != null) {
+                    val p = pickProvider(arg, connected)
+                        ?: return text("No connected provider number ${arg.trim()}. Send /provider to see the list.")
+                    return text(switchGatewayProvider(p))
+                }
+                val matches = matchProviders(arg, connected)
+                when {
+                    matches.size == 1 -> text(switchGatewayProvider(matches[0]))
+                    matches.size > 1 -> text("Which provider? " + matches.joinToString(", ") { "${it.name} (${it.id})" } + ". Send /provider <id>.")
+                    else -> {
+                        val all = matchProviders(arg, CATALOG)
+                        text(if (all.size == 1) "${all[0].name} (${all[0].id}) is not connected. Send /keys or /connect ${all[0].id} <key> to add it."
+                        else "No connected provider matches \"${arg.trim()}\". Send /provider to see the list, or /connect to add one.")
+                    }
+                }
             }
-            "/startopencode" -> gatewayStartOpenCode(proj)
-            "/stopopencode" -> gatewayStopOpenCode(proj)
-            "/connect" -> gatewayConnect(arg, proj)
+            "/keys" -> {
+                val r = keysReply(connected)
+                if (buttons) r else text(r.text)
+            }
+            "/connect" -> text(gatewayConnect(arg, proj))
             "/disconnect" -> {
-                if (arg.isBlank()) return "Type a provider after /disconnect, e.g. /disconnect openai. /provider lists connected providers."
+                if (arg.isBlank()) return text("Type a provider after /disconnect, e.g. /disconnect openai. /provider lists connected providers.")
                 val p = pickProvider(arg, connected)
                 if (p == null) {
                     val all = matchProviders(arg, CATALOG)
-                    return if (all.size == 1) "${all[0].name} is not connected."
-                    else "No connected provider matches \"${arg.trim()}\". Send /provider to see the list."
+                    return text(if (all.size == 1) "${all[0].name} is not connected."
+                    else "No connected provider matches \"${arg.trim()}\". Send /provider to see the list.")
                 }
                 withContext(Dispatchers.Main.immediate) { removeKey(p.id) }
                 store.audit(proj, "messaging.disconnect", p.id)
-                "${p.name} disconnected. Its key was removed from the vault."
+                text("${p.name} disconnected. Its key was removed from the vault.")
             }
+            "/opencode" -> {
+                if (!Agent.ready) return text("OpenCode is not running. Send /startopencode to start it.")
+                val result = withContext(Dispatchers.IO) { runCatching { Agent.models() } }
+                val models = result.getOrNull()
+                    ?: return text("Could not read OpenCode models: ${redact(result.exceptionOrNull()?.message ?: "unknown error")}. Try /startopencode.")
+                if (buttons) openCodeMenuReply(false, models, settings.opencodeModel, 0)
+                else text(openCodeListReply(models, settings.opencodeModel.ifEmpty { agentRef(currentProvider, currentModel) }))
+            }
+            "/startopencode" -> text(gatewayStartOpenCode(proj))
+            "/stopopencode" -> text(gatewayStopOpenCode(proj))
             "/remember" -> {
                 val (category, body) = parseMemoryNote(arg)
-                if (body.isBlank()) return "Type the note after /remember. You can start with user:, pref:, project: or fact:."
+                if (body.isBlank()) return text("Type the note after /remember. You can start with user:, pref:, project: or fact:.")
                 withContext(Dispatchers.Main.immediate) { addMemory(body, category, proj, source = channel) }
-                "Saved as $category. /memory lists your notes."
+                text("Saved as $category. /memory lists your notes.")
             }
             "/memory" -> {
                 val facts = store.allMemories().filter { it.project.isEmpty() || it.project == proj }
-                if (arg.isBlank()) memoryList(facts)
-                else memoryList(filterMemories(facts, arg, proj)).ifEmpty { "No saved notes match \"${arg.trim()}\". /memory lists all." }
+                text(if (arg.isBlank()) memoryList(facts)
+                else memoryList(filterMemories(facts, arg, proj)).ifEmpty { "No saved notes match \"${arg.trim()}\". /memory lists all." })
             }
             "/forget" -> {
                 val id = arg.trim().toLongOrNull()
-                if (id == null) return "Type a number from /memory after /forget."
+                if (id == null) return text("Type a number from /memory after /forget.")
                 if (store.forget(id)) {
                     withContext(Dispatchers.Main.immediate) { refreshMemories() }
                     store.audit(proj, "memory.delete", "note $id")
-                    "Removed note $id."
-                } else "No note with that number. Send /memory to see the numbers."
+                    text("Removed note $id.")
+                } else text("No note with that number. Send /memory to see the numbers.")
             }
-            "/phone" -> Device.diagnostics(getApplication()).joinToString("\n") { (k, v) -> "$k: $v" }
-            else -> "Unknown command. /help lists the commands."
+            "/phone" -> text(Device.diagnostics(getApplication()).joinToString("\n") { (k, v) -> "$k: $v" })
+            else -> text("Unknown command. /help lists the commands.")
+        }
+    }
+
+    /** Handles inline button taps from the /models and /keys menus. Never exposes API keys. */
+    private suspend fun gatewayCallback(channel: String, msg: IncomingMessage): GatewayReply {
+        val proj = store.linkFor(channel, msg.chatId)?.projectId.orEmpty()
+        val currentProvider = providerId.ifEmpty { settings.provider }
+        val currentModel = model.ifEmpty { settings.model }
+        val data = msg.callbackData.trim()
+        val parts = data.split(':')
+        fun alert(text: String) = GatewayReply("", alert = text)
+        fun edit(text: String, rows: List<List<MenuButton>> = emptyList(), toast: String = "", modal: String = "") =
+            GatewayReply(text, rows, toast = toast, alert = modal)
+        fun modelButtonRow() = listOf(
+            listOf(MenuButton("Free", ModelMenus.FREE), MenuButton("Paid", ModelMenus.PAID), MenuButton("Models", ModelMenus.HOME)))
+        return when {
+            data == ModelMenus.HOME -> modelHomeReply()
+            data == ModelMenus.FREE || data == ModelMenus.PAID -> {
+                val free = data == ModelMenus.FREE
+                modelTierReply(free, tierEntries(connectedModelLists(), free), Agent.ready, currentProvider, currentModel)
+            }
+            parts.getOrNull(0) == "mm" && parts.getOrNull(1) in setOf("p", "s") -> {
+                val free = parts.getOrNull(2) == "f"
+                val tier = if (free) "f" else "p"
+                val connected = connectedModelLists()
+                val entry = tierEntries(connected, free).firstOrNull { it.provider.id == parts.getOrNull(3) }
+                if (parts[1] == "p") {
+                    val page = parts.getOrNull(4)?.toIntOrNull() ?: 0
+                    if (entry == null) {
+                        val wanted = CATALOG.firstOrNull { it.id == parts.getOrNull(3) }?.name ?: parts.getOrNull(3).orEmpty()
+                        edit("No ${if (free) "free " else ""}models for $wanted right now. Send /models to refresh.",
+                            listOf(listOf(MenuButton("Models", ModelMenus.HOME))))
+                    } else providerModelsReply(free, entry.provider, entry.models, currentProvider, currentModel, page)
+                } else {
+                    val picked = parts.getOrNull(4)?.toIntOrNull()?.let { entry?.models?.getOrNull(it) }
+                    if (entry == null || picked == null) return alert("That model list changed. Send /models to refresh.")
+                    withContext(Dispatchers.Main.immediate) { choose(entry.provider.id, picked) }
+                    store.audit(proj, "messaging.model", "${entry.provider.id} / $picked" + if (free) " (free)" else "")
+                    edit("Model set to $picked (${entry.provider.name}).\nSend a message to chat with it, or /models to change.",
+                        modelButtonRow(), toast = "Model selected")
+                }
+            }
+            parts.getOrNull(0) == "mm" && parts.getOrNull(1) == "o" -> {
+                val free = parts.getOrNull(2) == "f"
+                val page = parts.getOrNull(3)?.toIntOrNull() ?: 0
+                if (!Agent.ready) return alert("OpenCode is not running. Send /startopencode to start it.")
+                val result = withContext(Dispatchers.IO) { runCatching { Agent.models() } }
+                val models = result.getOrNull()
+                    ?: return alert("Could not read OpenCode models: ${redact(result.exceptionOrNull()?.message ?: "unknown error")}")
+                openCodeMenuReply(free, models, settings.opencodeModel, page)
+            }
+            parts.getOrNull(0) == "mm" && parts.getOrNull(1) == "so" -> {
+                val free = parts.getOrNull(2) == "f"
+                val idx = parts.getOrNull(3)?.toIntOrNull()
+                if (!Agent.ready) return alert("OpenCode is not running. Send /startopencode to start it.")
+                val result = withContext(Dispatchers.IO) { runCatching { Agent.models() } }
+                val models = result.getOrNull()
+                    ?: return alert("Could not read OpenCode models: ${redact(result.exceptionOrNull()?.message ?: "unknown error")}")
+                val (id, name) = idx?.let { openCodeTierModels(models, free).getOrNull(it) }
+                    ?: return alert("That OpenCode list changed. Send /models to refresh.")
+                withContext(Dispatchers.Main.immediate) {
+                    settings.opencodeModel = id
+                    selectAgent(true)
+                }
+                store.audit(proj, "messaging.opencode.model", id)
+                edit("OpenCode model set to $id" + (if (name.isNotEmpty() && name != id) " — $name" else "") +
+                    ".\nOpenCode Agent will use it from now on; send a message in Agent mode.", modelButtonRow(), toast = "Model selected")
+            }
+            data == KeyMenus.LIST -> keysReply(CATALOG.filter { settings.hasKey(it.id) })
+            parts.getOrNull(0) == "kk" && parts.getOrNull(1) == "rm" && parts.size >= 3 -> {
+                val p = CATALOG.firstOrNull { it.id == parts[2] } ?: return alert("This button is no longer valid. Send /keys again.")
+                if (!settings.hasKey(p.id)) return alert("${p.name} is not connected.")
+                keyRemoveConfirmReply(p)
+            }
+            parts.getOrNull(0) == "kk" && parts.getOrNull(1) == "rm!" && parts.size >= 3 -> {
+                val p = CATALOG.firstOrNull { it.id == parts[2] } ?: return alert("This button is no longer valid. Send /keys again.")
+                if (!settings.hasKey(p.id)) return alert("${p.name} is not connected.")
+                withContext(Dispatchers.Main.immediate) { removeKey(p.id) }
+                store.audit(proj, "messaging.disconnect", p.id)
+                val r = keysReply(CATALOG.filter { settings.hasKey(it.id) })
+                edit("${p.name} disconnected. Its key was removed from the vault.\n\n" + r.text, r.buttons, toast = "Key removed")
+            }
+            else -> alert("This button is no longer valid. Send /help for commands.")
         }
     }
 
@@ -1049,6 +1174,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main.immediate) {
                 settings.setKey(p.id, key)
                 keyed = keyed + p.id
+                if (p.id == serverProvider) serverProvider = ""
             }
             store.audit(proj, "messaging.connect", "${p.id}: saved but not checked")
             return "${p.name}: key saved but not checked ($why). If no models appear, check the key or set one with /model <model-id>."
@@ -1060,6 +1186,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             settings.saveModels(p.id, models)
             keyed = keyed + p.id
             catalog = catalog + (p.id to models)
+            if (p.id == serverProvider) serverProvider = ""
             val pid = providerId.ifEmpty { settings.provider }
             val mid = model.ifEmpty { settings.model }
             if (mid.isEmpty() || settings.key(pid).isEmpty()) {
@@ -1083,8 +1210,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val proj = store.linkFor(channel, peerId)?.projectId?.let { id -> store.projects().firstOrNull { it.id == id }?.name }
         val configured = pId != CUSTOM && usedModel.isNotEmpty() && settings.key(pId).isNotEmpty()
         val name = providerFor(pId).name
+        val oc = settings.opencodeModel
         return "PalmForge · $channel\n" +
             (if (configured) "Provider: $name ($pId)\nModel: $usedModel" else "Model: not configured — use /connect, /provider and /model") +
+            (if (oc.isNotEmpty()) "\nOpenCode model: $oc" else "") +
             "\nProject: ${proj ?: "none"}"
     }
 
@@ -1296,6 +1425,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun choose(provider: String, id: String) {
         providerId = provider; model = id; settings.provider = provider; settings.model = id
+        // A regular model pick replaces any exact OpenCode model chosen from the gateway menu.
+        if (settings.opencodeModel.isNotEmpty()) settings.opencodeModel = ""
     }
 
     /** Saves a key after the provider accepts a request with it. A blank key re-checks the saved one. */

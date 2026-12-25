@@ -10,14 +10,24 @@ import java.security.SecureRandom
 const val TG = "telegram"
 const val WA = "whatsapp"
 
-/** A message received from a messaging channel. Pure data so parsing can be unit tested. */
+/** A message or button callback received from a messaging channel. Pure data so parsing can be unit tested. */
 data class IncomingMessage(
     val channel: String, val chatId: String, val senderId: String, val text: String,
     val updateId: Long = 0, val messageId: String = "", val seq: Long = 0, val senderName: String = "",
+    val callbackId: String = "", val callbackData: String = "",
 )
 
 data class MessagingPeer(val channel: String, val peerId: String, val label: String = "", val added: Long = 0)
 data class MessagingLink(val channel: String, val peerId: String, val conversationId: String, val projectId: String = "", val created: Long = 0, val updated: Long = 0)
+
+/** One inline keyboard button. [data] is sent back as a callback query; [url] opens a link instead. */
+data class MenuButton(val text: String, val data: String = "", val url: String = "")
+
+/** A gateway reply: plain text plus optional inline keyboard rows and a callback toast/alert. */
+data class GatewayReply(
+    val text: String, val buttons: List<List<MenuButton>> = emptyList(),
+    val toast: String = "", val alert: String = "",
+)
 
 /** Splits long replies to the size messaging APIs accept. */
 fun splitMessage(text: String, limit: Int = 4000): List<String> {
@@ -47,13 +57,17 @@ fun generatePairCode(random: SecureRandom = SecureRandom()): String =
 fun messagingCommand(text: String): Pair<String, String>? {
     val t = text.trim()
     if (!t.startsWith("/")) return null
-    val head = t.substringBefore(' ').substringBefore('@').lowercase()
+    val end = t.indexOfFirst { it.isWhitespace() }.let { if (it < 0) t.length else it }
+    val head = t.substring(0, end).substringBefore('@').lowercase()
     if (!Regex("^/[a-z][a-z0-9_]*$").matches(head)) return null
-    val arg = t.substringAfter(' ', "").trim()
+    val arg = t.substring(end).trim()
     return when (head) {
         "/start" -> "/help" to arg
-        "/models" -> "/model" to arg
+        "/models" -> "/models" to arg
         "/providers" -> "/provider" to arg
+        "/keys", "/apikeys" -> "/keys" to arg
+        "/setkey", "/addkey" -> "/connect" to arg
+        "/delkey", "/removekey" -> "/disconnect" to arg
         else -> head to arg
     }
 }
@@ -128,25 +142,39 @@ fun modelListReply(provider: ProviderInfo, models: List<String>, current: String
     }.trimEnd()
 }
 
-/** Parses Telegram getUpdates output. Skips bots, channels without a chat id and empty updates. */
+/** Parses Telegram getUpdates output, including inline keyboard callbacks. Skips bots and malformed updates. */
 fun parseTelegramUpdates(body: String): List<IncomingMessage> {
     val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
     if (!root.optBoolean("ok", false)) return emptyList()
     val arr = root.optJSONArray("result") ?: return emptyList()
+    fun personName(from: JSONObject?) = listOf(from?.optString("first_name").orEmpty(), from?.optString("last_name").orEmpty())
+        .filter { it.isNotBlank() }.joinToString(" ").ifEmpty { from?.optString("username").orEmpty() }
     val out = mutableListOf<IncomingMessage>()
     for (i in 0 until arr.length()) {
         val update = arr.optJSONObject(i) ?: continue
         val id = update.optLong("update_id", 0)
+        val callback = update.optJSONObject("callback_query")
+        if (callback != null) {
+            val from = callback.optJSONObject("from")
+            if (from?.optBoolean("is_bot", false) == true) continue
+            val msg = callback.optJSONObject("message")
+            val chatId = msg?.optJSONObject("chat")?.opt("id")?.toString()
+                ?.takeIf { it.isNotEmpty() && it != "null" } ?: from?.opt("id")?.toString() ?: continue
+            val senderId = from?.opt("id")?.toString() ?: chatId
+            val data = callback.optString("data").takeIf { it.isNotEmpty() } ?: continue
+            out += IncomingMessage(TG, chatId, senderId, "", updateId = id,
+                messageId = msg?.opt("message_id")?.toString().orEmpty(), senderName = personName(from),
+                callbackId = callback.optString("id"), callbackData = data)
+            continue
+        }
         val msg = update.optJSONObject("message") ?: continue
         val from = msg.optJSONObject("from")
         if (from?.optBoolean("is_bot", false) == true) continue
         val chatId = msg.optJSONObject("chat")?.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
         val senderId = from?.opt("id")?.toString() ?: chatId
         val text = msg.optString("text").ifEmpty { msg.optString("caption") }
-        val name = listOf(from?.optString("first_name").orEmpty(), from?.optString("last_name").orEmpty())
-            .filter { it.isNotBlank() }.joinToString(" ").ifEmpty { from?.optString("username").orEmpty() }
         out += IncomingMessage(TG, chatId, senderId, text, updateId = id,
-            messageId = msg.opt("message_id")?.toString().orEmpty(), senderName = name)
+            messageId = msg.opt("message_id")?.toString().orEmpty(), senderName = personName(from))
     }
     return out
 }
@@ -208,10 +236,12 @@ fun pairingReply(allowed: Boolean, alreadyPaired: Boolean): String = when {
 fun helpReply(channel: String): String =
     "PalmForge via $channel\n" +
         "Send a message to chat with your model.\n" +
-        "/model [number|name] — list or choose a model\n" +
+        "/models — Free or Paid model menus" + (if (channel == TG) " (buttons)" else "") + "\n" +
+        "/model [number|name] — same menu, or pick a model directly\n" +
         "/freemodel [number|name] — list or pick only free models\n" +
         "/provider [number|id] — list or switch the connected provider\n" +
-        "/connect [provider key] — connect a provider or see how\n" +
+        "/keys — list, add, update or remove API keys\n" +
+        "/connect <provider> <api-key> — add or update a provider key\n" +
         "/disconnect <provider> — remove a provider's key\n" +
         "/new — start a fresh conversation\n" +
         "/rename <title> — name this conversation\n" +
@@ -245,6 +275,162 @@ fun freeModelListReply(provider: ProviderInfo, free: List<String>, current: Stri
     }.trimEnd()
 }
 
+// ---- Telegram inline model and key menus ----
+
+/** How many models one menu page shows. */
+const val MENU_PAGE = 12
+
+/** One connected provider with the models shown in a tier: confirmed free only, or all. */
+data class TierEntry(val provider: ProviderInfo, val models: List<String>)
+
+/** Connected providers that have at least one model in the chosen tier. Free never falls back to paid models. */
+fun tierEntries(connected: List<Pair<ProviderInfo, List<String>>>, free: Boolean): List<TierEntry> =
+    connected.mapNotNull { (p, all) ->
+        val list = if (free) freeModels(p.id, all) else all
+        if (list.isEmpty()) null else TierEntry(p, list)
+    }
+
+/** Callback data for the /models buttons. Kept short so it fits Telegram's 64-byte limit. */
+object ModelMenus {
+    const val HOME = "mm:home"
+    const val FREE = "mm:tier:f"
+    const val PAID = "mm:tier:p"
+    fun provider(tier: String, id: String, page: Int = 0) = if (page > 0) "mm:p:$tier:$id:$page" else "mm:p:$tier:$id"
+    fun select(tier: String, id: String, index: Int) = "mm:s:$tier:$id:$index"
+    fun openCode(tier: String, page: Int = 0) = if (page > 0) "mm:o:$tier:$page" else "mm:o:$tier"
+    fun openCodeSelect(tier: String, index: Int) = "mm:so:$tier:$index"
+}
+
+/** Callback data for the /keys buttons. */
+object KeyMenus {
+    const val LIST = "kk:list"
+    fun remove(id: String) = "kk:rm:$id"
+    fun removeConfirm(id: String) = "kk:rm!:$id"
+}
+
+fun modelHomeReply(): GatewayReply = GatewayReply(
+    "Choose a model group:\nFree — only confirmed free models.\nPaid — every model from connected providers.",
+    listOf(listOf(MenuButton("Free", ModelMenus.FREE), MenuButton("Paid", ModelMenus.PAID))),
+)
+
+fun modelTierReply(
+    free: Boolean, entries: List<TierEntry>, openCodeRunning: Boolean, currentProvider: String, currentModel: String,
+): GatewayReply {
+    val tier = if (free) "f" else "p"
+    val title = if (free) "Free models" else "Paid and all models"
+    val current = if (currentModel.isNotEmpty()) "Current: ${providerFor(currentProvider).name} / $currentModel" else "No model selected yet."
+    val rows = mutableListOf<List<MenuButton>>()
+    rows += listOf(MenuButton(if (openCodeRunning) "OpenCode (running)" else "OpenCode (not running)", ModelMenus.openCode(tier)))
+    entries.forEach { e ->
+        val isCurrent = e.provider.id == currentProvider
+        val label = "${e.provider.name} (${e.models.size})" + if (isCurrent) " · current" else ""
+        rows += listOf(MenuButton(label, ModelMenus.provider(tier, e.provider.id)))
+    }
+    rows += listOf(listOf(MenuButton("Back", ModelMenus.HOME)))
+    val text = buildString {
+        appendLine(title)
+        appendLine(current)
+        if (entries.isEmpty()) {
+            appendLine(if (free) "No connected provider has confirmed free models yet. OpenRouter :free and Z.ai Flash are free. Add a key with /keys or /connect."
+            else "No providers are connected yet. Send /keys to see how to add a key, or /connect <provider> <api-key>.")
+        } else appendLine(if (free) "Only confirmed free models are listed." else "All models from connected providers are listed.")
+        append(if (openCodeRunning) "OpenCode is running. Tap OpenCode to pick one of its models."
+        else "Tap OpenCode to check its models (it must be running).")
+    }
+    return GatewayReply(text, rows)
+}
+
+fun providerModelsReply(
+    free: Boolean, provider: ProviderInfo, models: List<String>, currentProvider: String, currentModel: String, page: Int = 0,
+): GatewayReply {
+    val tier = if (free) "f" else "p"
+    val back = listOf(MenuButton("Back", "mm:tier:$tier"), MenuButton("Models", ModelMenus.HOME))
+    if (models.isEmpty()) {
+        val text = if (free) "${provider.name} has no models marked Free. Free is confirmed for OpenRouter's :free models and Z.ai's Flash models."
+        else "${provider.name} has no model list saved. Send /connect ${provider.id} <api-key> to refresh models, or /model <model-id> to set one."
+        return GatewayReply(text, listOf(back))
+    }
+    val pages = (models.size + MENU_PAGE - 1) / MENU_PAGE
+    val p = page.coerceIn(0, pages - 1)
+    val start = p * MENU_PAGE
+    val rows = mutableListOf<List<MenuButton>>()
+    models.drop(start).take(MENU_PAGE).forEachIndexed { i, m ->
+        val mark = if (provider.id == currentProvider && m == currentModel) "✓ " else ""
+        rows += listOf(MenuButton(mark + m, ModelMenus.select(tier, provider.id, start + i)))
+    }
+    val nav = mutableListOf<MenuButton>()
+    if (p > 0) nav += MenuButton("‹ Prev", ModelMenus.provider(tier, provider.id, p - 1))
+    if (p < pages - 1) nav += MenuButton("Next ›", ModelMenus.provider(tier, provider.id, p + 1))
+    if (nav.isNotEmpty()) rows += nav.toList()
+    rows += listOf(back)
+    val title = if (free) "${provider.name} · free models (${models.size})" else "${provider.name} · all models (${models.size})"
+    val extra = (if (pages > 1) "\nPage ${p + 1} of $pages" else "") +
+        (if (provider.id == currentProvider && currentModel.isNotEmpty()) "\nCurrent: $currentModel" else "")
+    return GatewayReply("$title$extra\nTap a model to use it.", rows)
+}
+
+/** Only confirmed-free OpenCode models are shown under Free. */
+fun openCodeIsFree(model: String): Boolean {
+    val slash = model.indexOf('/')
+    if (slash <= 0 || slash == model.lastIndex) return false
+    val provider = model.substring(0, slash).lowercase()
+    val name = model.substring(slash + 1)
+    val pid = when (provider) {
+        "zhipuai", "zhipu", "zai" -> "zai"
+        "google-ai", "googlegenerativeai" -> "google"
+        else -> provider
+    }
+    return costStatus(pid, name) == CostStatus.FREE_CONFIRMED
+}
+
+fun openCodeTierModels(models: List<Pair<String, String>>, free: Boolean): List<Pair<String, String>> =
+    if (free) models.filter { openCodeIsFree(it.first) } else models
+
+fun openCodeMenuReply(free: Boolean, models: List<Pair<String, String>>, current: String, page: Int = 0): GatewayReply {
+    val tier = if (free) "f" else "p"
+    val back = listOf(MenuButton("Back", "mm:tier:$tier"), MenuButton("Models", ModelMenus.HOME))
+    val list = openCodeTierModels(models, free)
+    if (list.isEmpty()) {
+        val text = if (free) "OpenCode has no confirmed free models. Try Paid, or pick another provider."
+        else "OpenCode reported no chat models. Check Setup → OpenCode."
+        return GatewayReply(text, listOf(back))
+    }
+    val pages = (list.size + MENU_PAGE - 1) / MENU_PAGE
+    val p = page.coerceIn(0, pages - 1)
+    val start = p * MENU_PAGE
+    val rows = mutableListOf<List<MenuButton>>()
+    list.drop(start).take(MENU_PAGE).forEachIndexed { i, (id, name) ->
+        val label = (if (id == current) "✓ " else "") + id + if (name.isNotEmpty() && name != id) " — $name" else ""
+        rows += listOf(MenuButton(label, ModelMenus.openCodeSelect(tier, start + i)))
+    }
+    val nav = mutableListOf<MenuButton>()
+    if (p > 0) nav += MenuButton("‹ Prev", ModelMenus.openCode(tier, p - 1))
+    if (p < pages - 1) nav += MenuButton("Next ›", ModelMenus.openCode(tier, p + 1))
+    if (nav.isNotEmpty()) rows += nav.toList()
+    rows += listOf(MenuButton("Refresh", ModelMenus.openCode(tier, p)), back[0], back[1])
+    val title = if (free) "OpenCode · free models (${list.size})" else "OpenCode · all models (${list.size})"
+    val pageLine = if (pages > 1) "\nPage ${p + 1} of $pages" else ""
+    return GatewayReply("$title$pageLine\nTap a model to use it in Agent mode.", rows)
+}
+
+/** /keys: never shows a key; /connect adds or updates one and /disconnect removes one. */
+fun keysReply(connected: List<ProviderInfo>): GatewayReply {
+    val text = buildString {
+        appendLine("API keys")
+        if (connected.isEmpty()) appendLine("No providers are connected yet.")
+        else appendLine("Connected: " + connected.joinToString(", ") { "${it.name} (${it.id})" })
+        appendLine("Add or update: /connect <provider> <api-key>")
+        appendLine("Remove: tap a button below, or /disconnect <provider>.")
+        append("Provider ids: " + CATALOG.filter { it.id != CUSTOM }.joinToString(", ") { it.id })
+    }
+    return GatewayReply(text, connected.map { p -> listOf(MenuButton("Remove ${p.name}", KeyMenus.remove(p.id))) })
+}
+
+fun keyRemoveConfirmReply(p: ProviderInfo): GatewayReply = GatewayReply(
+    "Remove ${p.name}'s API key from the encrypted vault? You can add it again with /connect ${p.id} <api-key>.",
+    listOf(listOf(MenuButton("Remove key", KeyMenus.removeConfirm(p.id)), MenuButton("Cancel", KeyMenus.LIST))),
+)
+
 /** Formats the list returned by OpenCode's /api/model. */
 fun openCodeListReply(models: List<Pair<String, String>>, current: String, limit: Int = 60): String {
     if (models.isEmpty()) return "OpenCode reported no chat models. Check Setup → OpenCode."
@@ -271,10 +457,12 @@ fun gatewayChatTitle(topic: String, channel: String, limit: Int = 48): String {
 
 /** Commands shown in Telegram's slash-command menu (Bot API setMyCommands). */
 val TELEGRAM_COMMANDS: List<Pair<String, String>> = listOf(
-    "model" to "List or choose a model",
-    "freemodel" to "List or pick only free models",
+    "models" to "Browse free or paid models",
+    "model" to "Model menu or pick by name",
+    "freemodel" to "Pick only free models",
     "provider" to "List or switch the connected provider",
-    "connect" to "Connect a provider key or see how",
+    "keys" to "Add, update or remove API keys",
+    "connect" to "Add or update a provider key",
     "disconnect" to "Remove a provider key",
     "new" to "Start a new conversation",
     "rename" to "Rename this conversation",
@@ -335,21 +523,65 @@ class TelegramApi(private val token: String) {
         runCatching { call("setMyCommands", JSONObject().put("commands", arr), 10_000) }
     }
 
-    /** Long poll for new messages. Returns updates and the next offset. */
+    /** Long poll for new messages and inline-button callbacks. */
     fun getUpdates(offset: Long, timeoutSec: Int = 20): List<IncomingMessage> {
         val result = call("getUpdates", JSONObject().put("offset", offset).put("timeout", timeoutSec)
-            .put("allowed_updates", JSONArray().put("message")), (timeoutSec + 15) * 1000)
+            .put("allowed_updates", JSONArray().put("message").put("callback_query")), (timeoutSec + 15) * 1000)
         return parseTelegramUpdates(result.put("ok", true).toString())
     }
 
-    fun sendMessage(chatId: String, text: String): List<String> {
+    private fun keyboard(rows: List<List<MenuButton>>): JSONObject {
+        val keyboard = JSONArray()
+        for (row in rows) {
+            val line = JSONArray()
+            for (b in row) {
+                val text = b.text.replace(Regex("\\s+"), " ").trim().take(60).ifEmpty { "Open" }
+                val button = JSONObject().put("text", text)
+                if (b.url.isNotEmpty()) button.put("url", b.url)
+                else button.put("callback_data", b.data.take(64))
+                line.put(button)
+            }
+            if (line.length() > 0) keyboard.put(line)
+        }
+        return JSONObject().put("inline_keyboard", keyboard)
+    }
+
+    fun sendMessage(chatId: String, reply: GatewayReply): List<String> {
         val sent = mutableListOf<String>()
-        for (chunk in splitMessage(text, 4000)) {
-            call("sendMessage", JSONObject().put("chat_id", chatId).put("text", chunk)
-                .put("disable_web_page_preview", true), 20_000)
+        val chunks = splitMessage(reply.text, 4000)
+        for ((i, chunk) in chunks.withIndex()) {
+            val payload = JSONObject().put("chat_id", chatId).put("text", chunk).put("disable_web_page_preview", true)
+            if (i == chunks.lastIndex && reply.buttons.isNotEmpty()) payload.put("reply_markup", keyboard(reply.buttons))
+            call("sendMessage", payload, 20_000)
             sent += chunk
         }
         return sent
+    }
+
+    fun sendMessage(chatId: String, text: String): List<String> = sendMessage(chatId, GatewayReply(text))
+
+    /** Replaces a menu message with the next menu page. Falls back to a new message if Telegram refuses the edit. */
+    fun editMessage(chatId: String, messageId: String, reply: GatewayReply): Boolean {
+        val mid = messageId.toLongOrNull() ?: return false
+        val payload = JSONObject().put("chat_id", chatId).put("message_id", mid)
+            .put("text", reply.text.take(4096)).put("disable_web_page_preview", true)
+        payload.put("reply_markup", keyboard(reply.buttons))
+        val r = runCatching { call("editMessageText", payload, 15_000) }
+        if (r.isSuccess) return true
+        val err = r.exceptionOrNull()?.message.orEmpty()
+        if (err.contains("message is not modified")) return true
+        runCatching { sendMessage(chatId, reply) }
+        return false
+    }
+
+    /** Answers a button tap: a toast by default, or a modal alert when [GatewayReply.alert] is set. */
+    fun answerCallback(callbackId: String, reply: GatewayReply) {
+        if (callbackId.isEmpty()) return
+        val text = reply.alert.ifEmpty { reply.toast }.take(200)
+        val payload = JSONObject().put("callback_query_id", callbackId)
+        if (text.isNotEmpty()) payload.put("text", text)
+        if (reply.alert.isNotEmpty()) payload.put("show_alert", true)
+        runCatching { call("answerCallbackQuery", payload, 10_000) }
     }
 }
 
