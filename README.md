@@ -204,6 +204,10 @@ Full release notes and known gaps are tracked in [docs/STATUS.md](docs/STATUS.md
 - [docs/STATUS.md](docs/STATUS.md) — release history, what was tested, and open risks
 - [docs/MESSAGING.md](docs/MESSAGING.md) — Telegram bot and WhatsApp Cloud API + relay setup
 
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE).
+
 <p align="center">
   <img src="docs/assets/logo.png" alt="PalmForge app icon" width="72">
 </p>
