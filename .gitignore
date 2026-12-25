@@ -7,3 +7,6 @@ build/
 *.jks
 *.keystore
 *.b64
+
+# Local-only working notes; keep out of the public repo
+docs/STATUS.md
