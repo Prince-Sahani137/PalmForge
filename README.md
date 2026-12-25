@@ -61,10 +61,10 @@ flowchart LR
     You --> App
     App <--> Vault
     App <--> Data
-    App <-- "HTTPS: questions and answers" --> AI
-    ChatApps <-- "messages" --> App
-    App <-- "optional" --> Termux
-    App <-- "optional" --> Tools
+    App <-->|"HTTPS: questions and answers"| AI
+    ChatApps <-->|"messages"| App
+    App <-->|"optional"| Termux
+    App <-->|"optional"| Tools
 
     style App fill:#FF8A3D,color:#17181A,stroke:#17181A,stroke-width:2px
     style Vault fill:#2E3135,color:#F2F0EB
