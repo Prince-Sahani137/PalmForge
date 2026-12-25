@@ -23,6 +23,16 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 
 > **New here?** Start with [Install PalmForge in 5 minutes](#install-palmforge-in-5-minutes). You do **not** need a computer, and the basic chat features do **not** need Termux.
 
+<p align="center">
+  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="112">
+  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="112">
+  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="112">
+  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created hi.txt after approval" width="112">
+  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="112">
+  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="112">
+</p>
+<p align="center"><sub>Chat · Free models · Agent approval prompt · File written · Telegram gateway · Phone stats</sub></p>
+
 ---
 
 ## What can you do with PalmForge?
