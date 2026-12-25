@@ -24,12 +24,13 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 > **New here?** Start with [Install PalmForge in 5 minutes](#install-palmforge-in-5-minutes). You do **not** need a computer, and the basic chat features do **not** need Termux.
 
 <p align="center">
-  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="112">
-  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="112">
-  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="112">
-  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created hi.txt after approval" width="112">
-  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="112">
-  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="112">
+  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="200">
+  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="200">
+  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="200">
+  <br>
+  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created hi.txt after approval" width="200">
+  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="200">
+  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="200">
 </p>
 <p align="center"><sub>Chat · Free models · Agent approval prompt · File written · Telegram gateway · Phone stats</sub></p>
 
@@ -108,21 +109,6 @@ flowchart LR
 ---
 
 ## Install PalmForge in 5 minutes
-
-```mermaid
-flowchart TD
-    A["1. Download the APK<br/>from GitHub Releases"] --> B["2. Tap the file and<br/>allow installs from this app"]
-    B --> C["3. Open PalmForge"]
-    C --> D["4. Get a free API key<br/>(OpenRouter, Google or Z.ai)"]
-    D --> E["5. Settings -> paste key -> Save and check"]
-    E --> F["6. Tap the model chip at the top<br/>and pick a model"]
-    F --> G["7. Type a message and chat!"]
-    G -. "Optional later" .-> H["Install Termux for coding agent<br/>or connect Telegram"]
-
-    style A fill:#FF8A3D,color:#17181A
-    style G fill:#FF8A3D,color:#17181A
-    style H fill:#2E3135,color:#F2F0EB
-```
 
 ### Step 1 — Download the app
 
@@ -261,27 +247,6 @@ Charts start fresh each time you open the screen; history is kept only in memory
 ### 📨 Messaging — Telegram and WhatsApp
 
 Chat with PalmForge from another app using the same AI model, memory and tools.
-
-```mermaid
-sequenceDiagram
-    participant You as Telegram user
-    participant Bot as Your PalmForge bot
-    participant App as PalmForge on your phone
-    participant AI as AI provider
-
-    You->>Bot: /pair CODE
-    Bot->>App: one-time pairing code checked
-    App-->>You: Paired!
-    You->>Bot: /models
-    Bot-->>You: Free / Paid buttons
-    You->>Bot: Tap Free, then a model
-    Bot-->>You: Model selected
-    You->>Bot: Ask a question
-    Bot->>App: paired message
-    App->>AI: question with your model
-    AI-->>App: answer
-    App-->>You: reply (split into chunks if long)
-```
 
 **Telegram setup (about 3 minutes):**
 
