@@ -95,8 +95,6 @@ flowchart LR
 | **Optional: Termux** | Only for OpenCode Agent and Projects. Install it from [F-Droid](https://f-droid.org/packages/com.termux/), not the Play Store. |
 | **Optional: Telegram** | A free Telegram account if you want to chat through a bot. |
 
-> **What is an API key?** It is a private password-like code that lets an app talk to an AI service on your behalf. PalmForge stores it encrypted on your phone and never shows it in logs or messages.
-
 ---
 
 ## Install PalmForge in 5 minutes
@@ -135,7 +133,7 @@ On the release page, tap the file named **`PalmForge-v0.21.apk`** (or the newest
 5. If Play Protect shows a warning, tap **More details → Install anyway**. PalmForge is signed by the project's release key and built automatically by GitHub Actions from this repository.
 6. Tap **Open**.
 
-### Step 3: Add an AI key
+### Step 3: Add an API key
 
 1. In PalmForge, open the menu (☰) and go to **Settings**.
 2. Under **Model providers**, pick a provider and paste your key.
