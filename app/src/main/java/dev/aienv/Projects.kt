@@ -21,7 +21,13 @@ data class ProjectWorkspace(
 /** Project templates offered on creation. Names match project.sh's template operation. */
 val PROJECT_TYPES = listOf("blank", "node", "web", "python")
 
-data class OpResult(val project: String, val op: String, val arg: String, val ok: Boolean, val text: String)
+data class OpResult(
+    val project: String, val op: String, val arg: String, val ok: Boolean, val text: String,
+    /** Selected execution environment and router facts for visibility in the result panel. */
+    val target: String = "", val reason: String = "",
+    val requiredTools: List<String> = emptyList(), val missingTools: List<String> = emptyList(),
+    val resourceWarnings: List<String> = emptyList(),
+)
 
 /** Operations recorded in the project's activity log. */
 val LOGGED = setOf("create", "clone", "commit", "run", "export", "delete", "write", "remove", "switch", "branch", "remote", "pull", "push")

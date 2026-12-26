@@ -171,7 +171,7 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
     var showApps by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<Uri?>(null) }
     var pendingApk by remember { mutableStateOf<Pair<Uri, String>?>(null) }
-    val termuxPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+    val termuxPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++; vm.invalidateExecutionCache() }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {

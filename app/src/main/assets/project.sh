@@ -5,7 +5,11 @@ set -u
 op=${1:-}; slug=${2:-}; arg=${3:-}
 die() { echo "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "$1 is not installed. Run in Termux: pkg install $1"; }
-[[ $slug =~ ^[a-z0-9][a-z0-9-]*$ && $slug != default ]] || die "Invalid project folder name."
+if [[ $op == diagnostics ]]; then
+  [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "Invalid project folder name."
+else
+  [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ && $slug != default ]] || die "Invalid project folder name."
+fi
 root="$HOME/projects"; dir="$root/$slug"; state="$HOME/.palmforge"
 mkdir -p "$root" "$state"
 chmod 700 "$state" 2>/dev/null || true
@@ -582,7 +586,102 @@ tm_create_internal() (
   printf '%s\n' "$id"
 )
 
+# ---- Structured, read-only capability diagnostics for the execution router ----
+# Only fixed, read-only probes run here. Nothing from the project is executed or sourced.
+diag_b64_file() {
+  local f="$1" max="$2" size
+  [[ -f $f && ! -L $f ]] || return 1
+  command -v base64 >/dev/null 2>&1 || return 1
+  size=$(wc -c <"$f" 2>/dev/null | tr -d ' ') || return 1
+  [[ $size =~ ^[0-9]+$ && $size -le $max ]] || return 1
+  base64 < "$f" 2>/dev/null | tr -d '\r\n'
+}
+diag_try() {
+  if command -v timeout >/dev/null 2>&1; then timeout 3 "$@" 2>&1 | head -n 1
+  else "$@" 2>&1 | head -n 1; fi
+}
+diag_version_b64() {
+  local tool="$1" v=""
+  case $tool in
+    java|javac) v=$(diag_try "$tool" -version) ;;
+    go) v=$(diag_try "$tool" version) ;;
+    mvn) v=$(diag_try "$tool" -version) ;;
+    unzip) v=$(diag_try "$tool" -v) ;;
+    proot-distro|pkg) v="installed" ;;
+    *) v=$(diag_try "$tool" --version) ;;
+  esac
+  v=$(printf '%s' "${v:-}" | tr '\r\n\t' '   ' | tr -d '\000-\037\177' | cut -c1-80)
+  printf '%s' "$v" | base64 2>/dev/null | tr -d '\r\n'
+}
+# ---- Code editor helpers (used by efile-* operations below) ----
+efile_meta() { # $1 regular non-symlink file
+  local f="$1" size mtime h
+  size=$(stat -c %s -- "$f" 2>/dev/null) || return 1
+  mtime=$(stat -c %Y -- "$f" 2>/dev/null) || return 1
+  h=$(sha256sum -- "$f" 2>/dev/null) || return 1
+  h=${h%% *}
+  [[ $h =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf 'PF_SIZE\t%s\nPF_MTIME\t%s\nPF_SHA\t%s\n' "$size" "$mtime" "$h"
+}
+efile_regular() { # resolves a relative path to a real regular non-symlink file inside the project
+  local rel="$1" path
+  [[ -n $rel && $rel != /* && $rel != *\\* && /$rel/ != */.git/* ]] || die "Invalid file path."
+  path=$(inside "$rel") || exit 1
+  [[ -f $path && ! -L $path && -r $path ]] || die "File is missing or not a regular file."
+  printf '%s' "$path"
+}
 case $op in
+diagnostics)
+  printf 'PF_DIAG\t1\n'
+  printf 'PF_TERMUX\t1\n'
+  if [[ -d $dir && ! -L $dir ]]; then printf 'PF_WORKSPACE\t1\n'; else printf 'PF_WORKSPACE\t0\n'; fi
+  if command -v proot-distro >/dev/null 2>&1; then printf 'PF_PROOT_DISTRO\t1\n'; else printf 'PF_PROOT_DISTRO\t0\n'; fi
+  prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+  debdir="$prefix/var/lib/proot-distro/installed-rootfs/debian"
+  if [[ -d $debdir && ! -L $debdir ]]; then printf 'PF_DEBIAN\t1\n'; else printf 'PF_DEBIAN\t0\n'; fi
+  if [[ -d $debdir && ( -e $debdir/usr/local/bin/opencode || -e $debdir/usr/bin/opencode ) ]]; then
+    printf 'PF_DEBIAN_OPENCODE\t1\n'
+  else printf 'PF_DEBIAN_OPENCODE\t0\n'; fi
+  sdk=0
+  for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android/Sdk" "$prefix/opt/android-sdk" "$HOME/android-sdk"; do
+    if [[ -n $d && -d $d && ( -d $d/platforms || -d $d/build-tools ) ]]; then sdk=1; break; fi
+  done
+  printf 'PF_ANDROID_SDK\t%s\n' "$sdk"
+  mem=""
+  if [[ -r /proc/meminfo ]]; then
+    mem=$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+    [[ -n $mem ]] || mem=$(awk '/^MemFree:/{print $2; exit}' /proc/meminfo 2>/dev/null)
+  fi
+  [[ $mem =~ ^[0-9]+$ ]] && printf 'PF_MEM_AVAILABLE_KB\t%s\n' "$mem"
+  storage=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')
+  [[ $storage =~ ^[0-9]+$ ]] && printf 'PF_STORAGE_AVAILABLE_KB\t%s\n' "$storage"
+  for tool in node npm npx pnpm yarn bun python python3 pip pip3 git java javac gradle cargo rustc go mvn make cmake gcc clang zip unzip proot-distro opencode apt apt-get pkg adb; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      printf 'PF_TOOL\t%s\t1\t%s\n' "$tool" "$(diag_version_b64 "$tool")"
+    else
+      printf 'PF_TOOL\t%s\t0\t\n' "$tool"
+    fi
+  done
+  if [[ -d $debdir && ! -L $debdir ]]; then
+    for entry in node:usr/bin/node npm:usr/bin/npm python3:usr/bin/python3 git:usr/bin/git java:usr/bin/java apt:usr/bin/apt apt-get:usr/bin/apt-get dpkg:usr/bin/dpkg; do
+      name=${entry%%:*}; rel=${entry#*:}
+      if [[ -e $debdir/$rel ]]; then printf 'PF_DEBIAN_TOOL\t%s\t1\n' "$name"; else printf 'PF_DEBIAN_TOOL\t%s\t0\n' "$name"; fi
+    done
+  fi
+  for f in package.json package-lock.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb pyproject.toml requirements.txt setup.py settings.gradle settings.gradle.kts build.gradle build.gradle.kts gradlew Cargo.toml go.mod pom.xml Makefile index.html local.properties main.py; do
+    if [[ -f $dir/$f && ! -L $dir/$f ]]; then printf 'PF_FILE\t%s\n' "$f"; fi
+  done
+  if [[ ( -d $dir/tests && ! -L $dir/tests ) || ( -d $dir/test && ! -L $dir/test ) ]]; then printf 'PF_FILE\ttests\n'; fi
+  if [[ -d $dir && ! -L $dir ]] && find "$dir" -maxdepth 2 -type f \( -name 'test_*.py' -o -name '*_test.py' \) -print -quit 2>/dev/null | grep -q .; then printf 'PF_FILE\ttest_python\n'; fi
+  if [[ -f $dir/gradlew && -x $dir/gradlew ]]; then printf 'PF_GRADLEW_EXEC\t1\n'; else printf 'PF_GRADLEW_EXEC\t0\n'; fi
+  for pair in package.json:PF_PACKAGE_JSON_B64 build.gradle.kts:PF_GRADLE_BUILD_B64 build.gradle:PF_GRADLE_BUILD_B64 settings.gradle.kts:PF_GRADLE_SETTINGS_B64 settings.gradle:PF_GRADLE_SETTINGS_B64 Makefile:PF_MAKEFILE_B64; do
+    f=${pair%%:*}; tag=${pair#*:}
+    if [[ -f $dir/$f && ! -L $dir/$f ]]; then
+      data=$(diag_b64_file "$dir/$f" 60000) || data=""
+      [[ -n $data ]] && printf '%s\t%s\n' "$tag" "$data"
+    fi
+  done
+  printf 'PF_DIAG_END\n' ;;
 create)
   [[ -e $dir ]] && die "A folder with this name already exists."
   mkdir -p "$dir"
@@ -743,6 +842,72 @@ read)
   [[ -f $path ]] || die "Not a file."
   if [[ -s $path ]] && ! grep -qI . "$path"; then die "This is a binary file."; fi
   head -c 40000 "$path" ;;
+# ---- Code editor file operations. Raw bytes travel as base64 on stdout/stdin; never in argv. ----
+# Limits match the app: 512 KB per editable file. Paths are resolved and confined inside the project.
+efile-stat)
+  path=$(efile_regular "$arg") || exit 1
+  printf 'PF_EDITOR_STAT\n'
+  efile_meta "$path" || die "Could not read file metadata." ;;
+efile-read)
+  path=$(efile_regular "$arg") || exit 1
+  size=$(stat -c %s -- "$path" 2>/dev/null) || die "Could not read file size."
+  if (( size > 524288 )); then die "The file is larger than 512 KB and cannot be opened safely in the editor."; fi
+  printf 'PF_EDITOR_FILE\n'
+  efile_meta "$path" || die "Could not read file metadata."
+  printf 'PF_B64\t'
+  base64 < "$path" 2>/dev/null | tr -d '\r\n'
+  printf '\n' ;;
+efile-write) # ARG: path, expected sha (or -), mode (create|update|overwrite); stdin: base64 bytes
+  [[ $arg == *$'\n'* ]] || die "Invalid editor save request."
+  rel=${arg%%$'\n'*}; rest=${arg#*$'\n'}
+  expected=${rest%%$'\n'*}; wmode=${rest#*$'\n'}
+  [[ $arg == *$'\n'*$'\n'* && -n $rel ]] || die "Invalid editor save request."
+  [[ $wmode == create || $wmode == update || $wmode == overwrite ]] || die "Invalid save mode."
+  [[ -n $rel && $rel != /* && $rel != *\\* && /$rel/ != */.git/* ]] || die "Invalid file path."
+  parent=$(inside "$(dirname -- "$rel")") || exit 1
+  name=$(basename -- "$rel")
+  [[ $name != . && $name != .. && -n $name && $name != */* ]] || die "Invalid file name."
+  target="$parent/$name"
+  [[ ! -L $target && ! -d $target ]] || die "That path cannot be written."
+  if [[ $wmode == create ]]; then
+    [[ ! -e $target ]] || die "A file with this path already exists."
+  elif [[ $wmode == update || $wmode == overwrite ]]; then
+    [[ -f $target && ! -L $target ]] || die "File no longer exists in the project."
+    if [[ $wmode == update ]]; then
+      cur=$(sha256sum -- "$target" 2>/dev/null) || die "Could not read the file on disk."
+      cur=${cur%% *}
+      [[ $expected =~ ^[0-9a-f]{64}$ && $cur == "$expected" ]] || die "CONFLICT: the file changed on disk since it was opened."
+    fi
+  fi
+  # Move the base64 payload to a non-exported shell variable. Keeping it in the environment would
+  # exceed the per-string exec limit for large files when mktemp/base64/chmod run.
+  efile_payload=${PALMFORGE_INPUT:-}
+  unset PALMFORGE_INPUT
+  tmp=$(mktemp "$parent/.palmforge-edit.XXXXXX" 2>/dev/null) || die "Could not create a temporary file. The folder may be read-only."
+  trap 'rm -f -- "$tmp" 2>/dev/null || true' EXIT
+  if ! printf '%s' "$efile_payload" | base64 -d > "$tmp" 2>/dev/null; then die "Could not decode the file content."; fi
+  unset efile_payload
+  size=$(wc -c < "$tmp" 2>/dev/null | tr -d ' ') || die "Could not write the temporary file."
+  if [[ ! $size =~ ^[0-9]+$ ]] || (( size > 524288 )); then die "The file is larger than 512 KB and cannot be saved safely."; fi
+  if [[ -f $target ]]; then chmod "$(stat -c %a -- "$target" 2>/dev/null || echo 600)" "$tmp" 2>/dev/null || true; else chmod 600 "$tmp" 2>/dev/null || true; fi
+  mv -f -- "$tmp" "$target" || die "Could not save the file. The folder may be read-only."
+  trap - EXIT
+  printf 'SAVED\n'
+  efile_meta "$target" || die "The file was saved but its new metadata could not be read." ;;
+efile-rename) # ARG: old path, newline, new path
+  [[ $arg == *$'\n'* ]] || die "Invalid rename request."
+  oldrel=${arg%%$'\n'*}; newrel=${arg#*$'\n'}
+  [[ -n $oldrel && -n $newrel && $oldrel != *$'\n'* ]] || die "Invalid rename request."
+  oldpath=$(efile_regular "$oldrel") || exit 1
+  [[ -n $newrel && $newrel != /* && $newrel != *\\* && /$newrel/ != */.git/* ]] || die "Invalid new file path."
+  newparent=$(inside "$(dirname -- "$newrel")") || exit 1
+  newname=$(basename -- "$newrel")
+  [[ $newname != . && $newname != .. && -n $newname && $newname != */* ]] || die "Invalid new file name."
+  newpath="$newparent/$newname"
+  [[ ! -e $newpath && ! -L $newpath ]] || die "A file with this path already exists."
+  mv -- "$oldpath" "$newpath" || die "Could not rename the file."
+  printf 'RENAMED\n'
+  efile_meta "$newpath" || die "The file was renamed but its metadata could not be read." ;;
 status) repo; git status --short --branch ;;
 diff) repo
   git status --short
@@ -780,6 +945,18 @@ push) repo; git_auth; git push -u origin HEAD ;;
 run) entered
   [[ -n $arg ]] || die "Enter a command."
   timeout 600 bash -c "$arg" 2>&1 </dev/null &
+  pid=$!; echo "$pid" > "$state/$slug.pid"
+  wait "$pid"; code=$?
+  rm -f "$state/$slug.pid"
+  [[ $code == 124 ]] && echo "Stopped after 10 minutes."
+  exit $code ;;
+run-debian) entered
+  [[ -n $arg ]] || die "Enter a command."
+  need proot-distro
+  prefix="${PREFIX:-/data/data/com.termux/files/usr}"
+  debdir="$prefix/var/lib/proot-distro/installed-rootfs/debian"
+  [[ -d $debdir && ! -L $debdir ]] || die "Debian PRoot is not installed. Nothing was installed automatically."
+  timeout 600 proot-distro login debian --bind "$root:/root/projects" -- bash -c 'cd "/root/projects/$1" || exit 1; shift; exec bash -c "$1"' _ "$slug" "$arg" 2>&1 </dev/null &
   pid=$!; echo "$pid" > "$state/$slug.pid"
   wait "$pid"; code=$?
   rm -f "$state/$slug.pid"

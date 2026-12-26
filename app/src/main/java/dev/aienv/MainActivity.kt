@@ -1,7 +1,9 @@
 package dev.aienv
 
+import android.app.ActivityManager
 import android.app.Application
 import android.os.Bundle
+import android.os.StatFs
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -15,7 +17,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -45,6 +49,19 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** The latest project operation, and whether one is still running. */
     var result by mutableStateOf<OpResult?>(null); private set
     var working by mutableStateOf(false); private set
+    /** Bounded capability cache and detected project profiles for the execution router. */
+    private val capabilityCache = CapabilityCache<CapabilitySnapshot>(ttlMs = 60_000L)
+    var projectProfiles by mutableStateOf<Map<String, ProjectProfile>>(emptyMap()); private set
+    private var planning = false
+    private var activeJobId = ""
+    private var activeJobCancelled = false
+    // Code editor state. Tabs live in the ViewModel so rotation keeps buffers and unsaved state.
+    var editorOpen by mutableStateOf(false); private set
+    var editorProjectId by mutableStateOf(""); private set
+    var editorTabs by mutableStateOf<List<EditorTab>>(emptyList()); private set
+    var activeEditorTabId by mutableStateOf(""); private set
+    var editorRecents by mutableStateOf<List<RecentEditorFile>>(emptyList()); private set
+    private var editorCounter = 0
     // Time Machine state. Snapshots live in Termux; only IDs and small metadata are kept here.
     var snapshots by mutableStateOf<List<ProjectSnapshot>>(emptyList()); private set
     var snapshotsProjectId by mutableStateOf(""); private set
@@ -339,20 +356,34 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val id = providerId
         starting = true; failed = false
         RuntimeSupervisor.set(RuntimeComponent.OPENCODE, "Starting")
-        val r = runCatching {
+        val folder = project?.slug ?: "default"
+        val snapshot = capabilitiesFor(folder)
+        val plan = ExecutionRouter.plan(
+            ExecutionRequest(
+                projectId = project?.id.orEmpty(), projectDirectory = "~/projects/$folder",
+                category = TaskCategory.OPENCODE, operation = "opencode",
+                requiredTools = setOf("opencode"), needsConfirmation = true,
+                requiresWorkspace = false,
+            ),
+            snapshot,
+        )
+        val r = if (!plan.ready) {
+            Result.failure(IllegalStateException(plan.blockedReason))
+        } else runCatching {
             // Give OpenCode every saved provider key so its own model picker can use any connected provider.
             val keys = listOf(
                 KEY_ENV.entries.filter { settings.hasKey(it.key) && settings.key(it.key).isNotEmpty() }
                     .joinToString("\n") { (pid, env) -> "$env=${settings.key(pid)}" },
                 mcpEnvForOpenCode(),
             ).filter { it.isNotEmpty() }.joinToString("\n")
-            val folder = project?.slug ?: "default"
-            Agent.start(getApplication(), keys, folder)
+            // The target was selected and validated locally by the router; Agent never installs anything.
+            Agent.start(getApplication(), keys, folder, plan.target)
             serverFolder = folder
         }
         starting = false; failed = r.isFailure; serverProvider = if (r.isSuccess) id else ""
         RuntimeSupervisor.set(RuntimeComponent.OPENCODE, if (r.isSuccess) "Running" else "Error",
-            redact(r.exceptionOrNull()?.message ?: "Folder: ~/projects/${project?.slug ?: "default"}"))
+            if (r.isSuccess) redact("${plan.target.name}: ${plan.reason}")
+            else redact(r.exceptionOrNull()?.message ?: "Folder: ~/projects/$folder"))
         return r
     }
 
@@ -392,6 +423,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             if (!Agent.ready || serverProvider != providerId || serverFolder != (project?.slug ?: "default")) {
                 notice = "Starting OpenCode…"
                 val started = startServer()
+                // Stopped while starting: the server may have come up after the stop command.
+                if (stopped && started.isSuccess) runCatching { Agent.shutdown(getApplication()) }
                 if (started.isFailure || stopped) {
                     busy = false
                     notice = if (stopped) "Stopped." else "OpenCode did not start: ${redact(started.exceptionOrNull()?.message ?: "unknown error")} Check Setup, then send again."
@@ -482,6 +515,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     /** Gate for project operations that change files or run commands. */
     fun projectOp(p: Project, op: String, arg: String = "") {
+        if (working || planning) return
         val (category, risk, target) = when (op) {
             "run" -> Triple("shell", ShellRisk.classify(arg, p.termuxPath), arg)
             "write", "remove" -> Triple("file.write", RiskLevel.MEDIUM, "${p.termuxPath}/$arg")
@@ -492,49 +526,227 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             else -> Triple("project.read", RiskLevel.LOW, "$op ${p.slug}")
         }
         val app = if (agentSelected) AppId.OPENCODE else AppId.CHAT
-        val req = PermissionRequest(app = app, projectId = p.id, category = category, tool = op, target = target, risk = risk,
-            cwd = p.termuxPath)
-        val label = when (op) {
+        val shown = if (op == "write") redact(arg.substringBefore('\n')) else redact(arg)
+        val labelBase = when (op) {
             "run" -> "Shell command in ${p.termuxPath}:\n$arg"
             "write" -> "Write file in ${p.termuxPath}:\n$arg"
             "export" -> "Export ${p.slug} to Downloads as a ZIP"
             else -> "$op in ${p.termuxPath}:\n$arg"
         }
-        requestPermission(req, label) { operate(p, op, arg) }
+        planning = true
+        viewModelScope.launch {
+            val snapshot = capabilitiesFor(p.slug)
+            val plan = ExecutionRouter.plan(executionRequestFor(p, op, arg, snapshot), snapshot)
+            planning = false
+            if (!plan.ready) {
+                result = OpResult(p.id, op, shown, false, plan.blockedReason, target = plan.target.name,
+                    reason = plan.reason, requiredTools = plan.requiredTools, missingTools = plan.missingTools,
+                    resourceWarnings = plan.resourceWarnings)
+                notice = plan.blockedReason
+                return@launch
+            }
+            val req = PermissionRequest(app = app, projectId = p.id, category = category, tool = op, target = target, risk = risk,
+                cwd = p.termuxPath, environment = plan.target.name)
+            val label = buildString {
+                append(labelBase)
+                plan.summaryLines().forEach { appendLine(); append(it) }
+            }
+            requestPermission(req, label) { operate(p, op, arg, plan = plan) }
+        }
+    }
+
+    /** Builds the router request for one project operation without trusting any external hint. */
+    private fun executionRequestFor(
+        p: Project, op: String, arg: String, snapshot: CapabilitySnapshot,
+        requestedTarget: ExecutionTarget? = null,
+    ): ExecutionRequest {
+        fun req(
+            category: TaskCategory, command: String = "", required: Set<String> = emptySet(),
+            requiresWorkspace: Boolean = true, requiresSdk: Boolean = false,
+            debianNeeded: Boolean = false, debianReason: String = "",
+            allowDebianFallback: Boolean = true,
+        ) = ExecutionRequest(
+            projectId = p.id, projectDirectory = p.termuxPath, category = category, operation = op,
+            command = command, requiredTools = required, resourceEstimate = null,
+            needsConfirmation = false, requestedTarget = requestedTarget,
+            debianNeeded = debianNeeded, debianReason = debianReason,
+            requiresAndroidSdk = requiresSdk, requiresWorkspace = requiresWorkspace,
+            allowDebianFallback = allowDebianFallback,
+        )
+        return when (op) {
+            "list" -> req(TaskCategory.FILE_BROWSE)
+            "read", "efile-read", "efile-stat" -> req(TaskCategory.FILE_READ)
+            "write", "remove", "efile-write", "efile-rename" -> req(TaskCategory.FILE_WRITE)
+            "manifest" -> req(TaskCategory.METADATA)
+            "status", "diff", "log", "branches", "commit", "switch", "branch", "remote", "push", "pull" ->
+                // Git helpers use the Termux credential helper and stdin token; never re-home them to Debian.
+                req(TaskCategory.GIT, required = setOf("git"), allowDebianFallback = false)
+            "clone" -> req(TaskCategory.GIT, required = setOf("git"), requiresWorkspace = false, allowDebianFallback = false)
+            "run" -> {
+                val category = taskCategoryForCommand(arg)
+                val profile = projectProfiles[p.id] ?: buildProjectProfile(snapshot.inspection, snapshot)
+                val android = category in setOf(TaskCategory.BUILD, TaskCategory.TEST) &&
+                    Regex("(?i)(gradlew|assemble|android)").containsMatchIn(arg) && profile.requiresAndroidSdk
+                req(category, command = arg, requiresSdk = android)
+            }
+            "tools" -> req(TaskCategory.TOOLCHAIN, requiresWorkspace = false)
+            "export" -> req(TaskCategory.TOOLCHAIN, required = setOf("zip"), allowDebianFallback = false)
+            "importzip" -> req(TaskCategory.TOOLCHAIN, required = setOf("unzip"), requiresWorkspace = false, allowDebianFallback = false)
+            "create" -> req(TaskCategory.APP_OPERATION, requiresWorkspace = false)
+            "template" -> req(TaskCategory.FILE_WRITE)
+            "delete" -> req(TaskCategory.APP_OPERATION)
+            else -> req(TaskCategory.OTHER)
+        }
+    }
+
+    private fun androidAvailableRamMb(): Long? = runCatching {
+        val mem = ActivityManager.MemoryInfo()
+        (getApplication<Application>().getSystemService(android.content.Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mem)
+        mem.availMem / (1024L * 1024L)
+    }.getOrNull()
+
+    private fun androidAvailableStorageMb(): Long? = runCatching {
+        val disk = StatFs(getApplication<Application>().filesDir.path)
+        disk.availableBytes / (1024L * 1024L)
+    }.getOrNull()
+
+    private suspend fun fetchExecutionDiagnostics(slug: String): ExecutionDiagnostics? {
+        val app = getApplication<Application>()
+        if (!Device.termuxInstalled(app) || !Device.termuxPermission(app)) return null
+        val out = withContext(Dispatchers.IO) {
+            runCatching { Termux.project(app, "diagnostics", slug, "", timeoutMs = 15_000) }.getOrNull()
+        }
+        if (out == null || !out.ok) return null
+        return parseExecutionDiagnostics(out.text)
+    }
+
+    /**
+     * Real capability facts only: Android probes plus the structured Termux diagnostics.
+     * Cached briefly (60 seconds) and invalidated after workspace or environment changes.
+     */
+    suspend fun capabilitiesFor(slug: String, force: Boolean = false): CapabilitySnapshot {
+        val key = slug.ifBlank { "default" }
+        if (!force) capabilityCache.get(key)?.let { cached ->
+            return cached.copy(runningJobs = jobsList.count { it.status == JobLifecycle.RUNNING })
+        }
+        val ctx = getApplication<Application>()
+        val installed = Device.termuxInstalled(ctx)
+        val perm = Device.termuxPermission(ctx)
+        val now = System.currentTimeMillis()
+        val running = jobsList.count { it.status == JobLifecycle.RUNNING }
+        val ram = androidAvailableRamMb()
+        val storage = androidAvailableStorageMb()
+        val diag = if (installed && perm) fetchExecutionDiagnostics(key) else null
+        val snapshot = if (diag != null) {
+            diag.toCapabilitySnapshot(installed, perm, running, now, ram, storage)
+        } else {
+            CapabilitySnapshot(
+                termuxInstalled = installed, termuxPermission = perm,
+                workspaceAvailable = false, runningJobs = running, capturedAt = now,
+                availableRamMb = ram, availableStorageMb = storage,
+                diagnosticsValid = !(installed && perm),
+                inspection = ProjectInspection(emptySet()),
+            )
+        }
+        capabilityCache.put(key, snapshot)
+        return snapshot
+    }
+
+    /** Clears cached capabilities after an environment change or permission change. */
+    fun invalidateExecutionCache() {
+        capabilityCache.invalidate()
+    }
+
+    /** Detects the project's ecosystems and real commands from diagnostics for the Build/Test UI. */
+    fun loadProjectProfile(p: Project) {
+        viewModelScope.launch {
+            val snapshot = capabilitiesFor(p.slug)
+            val profile = buildProjectProfile(snapshot.inspection, snapshot)
+            projectProfiles = projectProfiles + (p.id to profile)
+        }
     }
 
     /** Runs one operation from project.sh in Termux as a recorded job. */
-    fun operate(p: Project, op: String, arg: String = "", input: String? = null, onSuccess: () -> Unit = {}) {
-        if (working) return
+    fun operate(
+        p: Project, op: String, arg: String = "", input: String? = null,
+        plan: ExecutionPlan? = null, onSuccess: () -> Unit = {},
+    ) {
+        if (working || planning) return
+        working = true
+        activeJobCancelled = false
         val shown = if (op == "write") redact(arg.substringBefore('\n')) else redact(arg)
-        working = true; result = OpResult(p.id, op, if (op == "write") arg.substringBefore('\n') else arg, true, "")
-        if (op in LOGGED) store.audit(p.id, op, shown)
-        val job = jobs.start("project.$op", "${p.name}: $op", p.id, shown)
-        jobsList = jobs.all(30)
-        RuntimeSupervisor.set(RuntimeComponent.AGENT_JOBS, "Running", job.title)
         viewModelScope.launch {
+            val snapshot = if (plan == null) capabilitiesFor(p.slug) else null
+            val effective = plan ?: ExecutionRouter.plan(executionRequestFor(p, op, arg, snapshot!!), snapshot!!)
+            val targetName = effective.target.name
+            val baseResult = OpResult(
+                p.id, op, shown, true, "", target = targetName, reason = effective.reason,
+                requiredTools = effective.requiredTools, missingTools = effective.missingTools,
+                resourceWarnings = effective.resourceWarnings,
+            )
+            if (!effective.ready) {
+                working = false
+                result = baseResult.copy(ok = false, text = effective.blockedReason)
+                notice = effective.blockedReason
+                return@launch
+            }
+            // Only the generic command runner has a Debian PRoot bridge in project.sh; other ops stay in Termux.
+            if (effective.target == ExecutionTarget.DEBIAN_PROOT && op != "run" && op != "tools") {
+                working = false
+                val why = "This operation has no Debian PRoot bridge; it was not executed in the wrong environment."
+                result = baseResult.copy(ok = false, text = why)
+                notice = why
+                return@launch
+            }
+            result = baseResult
+            if (op in LOGGED) store.audit(p.id, op, shown)
+            val job = jobs.enqueue("project.$op", "${p.name}: $op", p.id, shown, targetName)
+            activeJobId = job.id
+            jobsList = jobs.all(30)
             val token = if (op in setOf("clone", "pull", "push")) settings.secret("git:github").takeIf { it.isNotEmpty() } else null
-            val r = runCatching { Termux.project(getApplication(), op, p.slug, arg, input = input ?: token) }
+            val actualOp = if (op == "run" && effective.target == ExecutionTarget.DEBIAN_PROOT) "run-debian" else op
+            val r = runCatching {
+                jobs.markRunning(job.id, targetName)
+                jobsList = jobs.all(30)
+                RuntimeSupervisor.set(RuntimeComponent.AGENT_JOBS, "Running", job.title)
+                Termux.project(getApplication(), actualOp, p.slug, arg, input = input ?: token)
+            }
             working = false
             val out = r.getOrNull()
             val ok = out?.ok == true
             val text = out?.text ?: r.exceptionOrNull()?.message ?: "Failed."
-            result = OpResult(p.id, op, shown, ok, text)
+            val cancelled = activeJobCancelled
+            val finalOk = ok && !cancelled
+            result = baseResult.copy(ok = finalOk, text = if (cancelled && !ok) "Cancelled.\n$text" else text)
             // Keep the run command on the first line so Project Resume can identify build/test jobs after completion.
             val jobDetail = if (op == "run") "cmd: ${shown.replace('\n', ' ').take(180)}\n${text.take(200)}" else text.take(200)
-            if (ok) jobs.complete(job.id, jobDetail) else jobs.fail(job.id, jobDetail)
+            if (cancelled) jobs.cancel(job.id, jobDetail)
+            else if (ok) jobs.complete(job.id, jobDetail)
+            else jobs.fail(job.id, jobDetail)
+            activeJobId = ""
+            activeJobCancelled = false
+            // Anything that ran may have changed workspace files or the environment; refresh next time.
+            capabilityCache.invalidate(p.slug)
             jobsList = jobs.all(30)
             RuntimeSupervisor.set(RuntimeComponent.AGENT_JOBS, "Idle")
-            if (ok) onSuccess()
+            if (ok && !cancelled) onSuccess()
         }
     }
 
     fun cancelRun(p: Project) {
         viewModelScope.launch {
+            val id = activeJobId
+            val live = id.isNotEmpty() && jobsList.any { it.id == id && (it.status == JobLifecycle.RUNNING || it.status == JobLifecycle.QUEUED) }
+            if (live) {
+                activeJobCancelled = true
+                jobs.cancel(id, "Cancelled by user")
+                jobsList = jobs.all(30)
+            }
             runCatching { Termux.project(getApplication(), "cancel", p.slug, "") }
             jobsList = jobs.all(30)
         }
     }
+
 
     fun showActivity(p: Project) {
         val time = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault())
@@ -783,7 +995,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun showJobs() {
         val text = jobsList.joinToString("\n") { j ->
-            "${j.status.uppercase()}  ${j.title}" + if (j.detail.isNotEmpty()) "\n    ${j.detail.take(160)}" else ""
+            "${j.status.uppercase()}  ${j.title}" + (if (j.target.isNotEmpty()) " [${j.target}]" else "") +
+                if (j.detail.isNotEmpty()) "\n    ${j.detail.take(160)}" else ""
         }.ifEmpty { "No jobs yet." }
         result = OpResult(projectId, "jobs", "", true, text)
     }
@@ -962,6 +1175,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             permissions.record(req, "denied_by_policy")
             return "MCP call blocked by a saved permission policy."
         }
+        if (app == AppId.CHAT && stopped) return "Stopped by the user."
         val result = withContext(Dispatchers.IO) { runCatching {
             val client = McpClient(s.url, settings.secret("mcp:${s.id}"))
             client.initialize()
@@ -1754,6 +1968,616 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- Mobile code editor: tabs, safe saving, conflicts, rename/delete, session recents ----
+
+    fun editorTabsFor(projectId: String): List<EditorTab> = editorTabs.filter { it.projectId == projectId }
+    fun editorRecentsFor(projectId: String): List<RecentEditorFile> =
+        editorRecents.filter { it.projectId == projectId }.sortedByDescending { it.openedAt }
+
+    private fun findEditorTab(id: String): EditorTab? = editorTabs.firstOrNull { it.id == id }
+
+    private fun updateEditorTab(id: String, transform: (EditorTab) -> EditorTab) {
+        editorTabs = editorTabs.map { if (it.id == id) transform(it) else it }
+    }
+
+    private fun recordEditorRecent(projectId: String, source: EditorSourceKind, treeUri: String, path: String) {
+        val item = RecentEditorFile(projectId, source, treeUri, path, System.currentTimeMillis())
+        editorRecents = (listOf(item) + editorRecents.filterNot {
+            it.projectId == projectId && it.source == source && it.treeUri == treeUri && it.path == path
+        }).take(30)
+    }
+
+    /** Opens the editor screen for a project, selecting its last active tab when one exists. */
+    fun showEditor(p: Project) {
+        editorProjectId = p.id
+        val tabs = editorTabsFor(p.id)
+        if (findEditorTab(activeEditorTabId)?.projectId != p.id) activeEditorTabId = tabs.firstOrNull()?.id.orEmpty()
+        editorOpen = true
+    }
+
+    fun hideEditor() { editorOpen = false }
+    fun focusEditorTab(tabId: String) { if (findEditorTab(tabId) != null) activeEditorTabId = tabId }
+
+    fun openTermuxFile(p: Project, path: String) = openEditorFile(p, EditorSourceKind.TERMUX, "", path)
+    fun openSafFile(p: Project, treeUri: String, path: String) = openEditorFile(p, EditorSourceKind.SAF, treeUri, path)
+
+    private fun openEditorFile(p: Project, source: EditorSourceKind, treeUri: String, path: String) {
+        validateEditorPath(path)?.let { notice = it; return }
+        editorProjectId = p.id
+        editorOpen = true
+        editorTabs.firstOrNull { it.projectId == p.id && it.source == source && it.treeUri == treeUri && it.path == path }?.let {
+            activeEditorTabId = it.id
+            return
+        }
+        if (editorTabsFor(p.id).size >= MAX_EDITOR_TABS) {
+            notice = "Close an editor tab before opening more (limit $MAX_EDITOR_TABS)."
+            return
+        }
+        val tab = EditorTab(
+            id = "ed-${System.currentTimeMillis().toString(36)}-${++editorCounter}",
+            projectId = p.id, source = source, treeUri = treeUri, path = path,
+            language = detectLanguage(path), loading = true,
+        )
+        editorTabs = editorTabs + tab
+        activeEditorTabId = tab.id
+        recordEditorRecent(p.id, source, treeUri, path)
+        loadEditorTab(p, tab.id)
+    }
+
+    fun openNewEditorFile(p: Project, path: String) {
+        validateEditorPath(path)?.let { notice = it; return }
+        editorProjectId = p.id
+        editorOpen = true
+        editorTabs.firstOrNull { it.projectId == p.id && it.source == EditorSourceKind.TERMUX && it.path == path }?.let {
+            activeEditorTabId = it.id
+            return
+        }
+        if (editorTabsFor(p.id).size >= MAX_EDITOR_TABS) {
+            notice = "Close an editor tab before opening more (limit $MAX_EDITOR_TABS)."
+            return
+        }
+        val tab = EditorTab(
+            id = "ed-${System.currentTimeMillis().toString(36)}-${++editorCounter}",
+            projectId = p.id, source = EditorSourceKind.TERMUX, path = path,
+            language = detectLanguage(path), isNew = true, loading = false, writable = true,
+            status = "New file — not saved yet.",
+        )
+        editorTabs = editorTabs + tab
+        activeEditorTabId = tab.id
+    }
+
+    fun openNewSafFile(p: Project, treeUri: String, path: String) {
+        validateEditorPath(path)?.let { notice = it; return }
+        editorProjectId = p.id
+        editorOpen = true
+        editorTabs.firstOrNull { it.projectId == p.id && it.source == EditorSourceKind.SAF && it.treeUri == treeUri && it.path == path }?.let {
+            activeEditorTabId = it.id; return
+        }
+        if (editorTabsFor(p.id).size >= MAX_EDITOR_TABS) {
+            notice = "Close an editor tab before opening more (limit $MAX_EDITOR_TABS)."; return
+        }
+        val tab = EditorTab(
+            id = "ed-${System.currentTimeMillis().toString(36)}-${++editorCounter}",
+            projectId = p.id, source = EditorSourceKind.SAF, treeUri = treeUri, path = path,
+            language = detectLanguage(path), isNew = true, loading = false, writable = true,
+            status = "New file — not saved yet.",
+        )
+        editorTabs = editorTabs + tab
+        activeEditorTabId = tab.id
+    }
+
+    private suspend fun planEditorOp(p: Project, category: TaskCategory, operation: String): ExecutionPlan {
+        val snapshot = capabilitiesFor(p.slug)
+        return ExecutionRouter.plan(
+            ExecutionRequest(
+                projectId = p.id, projectDirectory = p.termuxPath, category = category,
+                operation = operation, needsConfirmation = false, requiresWorkspace = true,
+            ),
+            snapshot,
+        )
+    }
+
+    private fun loadEditorTab(p: Project, tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        updateEditorTab(tabId) { it.copy(loading = true, error = "", conflict = "", externalChange = "", status = "") }
+        viewModelScope.launch {
+            if (tab.source == EditorSourceKind.SAF) loadSafTab(p, tab) else loadTermuxTab(p, tab)
+        }
+    }
+
+    private suspend fun loadTermuxTab(p: Project, tab: EditorTab) {
+        if (findEditorTab(tab.id) == null) return
+        val plan = planEditorOp(p, TaskCategory.FILE_READ, "efile-read")
+        if (!plan.ready) {
+            val why = plan.blockedReason.ifBlank { "Termux workspace is unavailable." }
+            updateEditorTab(tab.id) { it.copy(loading = false, error = why) }
+            return
+        }
+        val r = withContext(Dispatchers.IO) {
+            runCatching { Termux.project(getApplication(), "efile-read", p.slug, tab.path, timeoutMs = 30_000) }
+        }
+        if (findEditorTab(tab.id) == null) return
+        val out = r.getOrNull()
+        if (out == null || !out.ok) {
+            val why = out?.text?.takeIf { it.isNotBlank() } ?: termuxFailure(r.exceptionOrNull())
+            updateEditorTab(tab.id) { it.copy(loading = false, error = why) }
+            return
+        }
+        val parsed = parseTermuxFileResult(out.text)
+        if (parsed == null) {
+            updateEditorTab(tab.id) { it.copy(loading = false, error = "The file content could not be read safely.") }
+            return
+        }
+        when (val decoded = decodeEditedBytes(parsed.bytes)) {
+            is DecodeResult.Ok -> updateEditorTab(tab.id) {
+                it.copy(
+                    value = TextFieldValue(decoded.text), savedText = decoded.text, loading = false, error = "",
+                    language = detectLanguage(tab.path, decoded.text), originalSha = decoded.sha256,
+                    originalModified = parsed.stat.modified, encoding = decoded.encoding, eol = decoded.eol,
+                    writable = true, isNew = false, status = "",
+                )
+            }
+            is DecodeResult.Binary -> updateEditorTab(tab.id) {
+                it.copy(loading = false, error = "Binary file — it was not opened or converted to text.")
+            }
+            is DecodeResult.TooLarge -> updateEditorTab(tab.id) {
+                it.copy(loading = false, error = "The file is larger than ${MAX_EDIT_FILE_BYTES / 1024} KB and cannot be opened safely in the editor.")
+            }
+            is DecodeResult.Unsupported -> updateEditorTab(tab.id) {
+                it.copy(loading = false, error = decoded.reason)
+            }
+        }
+    }
+
+    private suspend fun loadSafTab(p: Project, tab: EditorTab) {
+        if (findEditorTab(tab.id) == null) return
+        val ctx = getApplication<Application>()
+        val tree = runCatching { android.net.Uri.parse(tab.treeUri) }.getOrNull()
+            ?: run { updateEditorTab(tab.id) { it.copy(loading = false, error = "The linked folder address is invalid.") }; return }
+        val result = withContext(Dispatchers.IO) { Workspace.readBytes(ctx, tree, tab.path, MAX_EDIT_FILE_BYTES) }
+        if (findEditorTab(tab.id) == null) return
+        when (result) {
+            is Workspace.ReadResult.Failed -> updateEditorTab(tab.id) {
+                it.copy(loading = false, error = result.reason)
+            }
+            is Workspace.ReadResult.Ok -> when (val decoded = decodeEditedBytes(result.bytes)) {
+                is DecodeResult.Ok -> updateEditorTab(tab.id) {
+                    it.copy(
+                        value = TextFieldValue(decoded.text), savedText = decoded.text, loading = false, error = "",
+                        language = detectLanguage(tab.path, decoded.text), originalSha = decoded.sha256,
+                        originalModified = result.info.modified, encoding = decoded.encoding, eol = decoded.eol,
+                        writable = result.info.writable, isNew = false,
+                        status = if (result.info.writable) "" else "Read-only folder — saving is disabled.",
+                    )
+                }
+                is DecodeResult.Binary -> updateEditorTab(tab.id) {
+                    it.copy(loading = false, error = "Binary file — it was not opened or converted to text.")
+                }
+                is DecodeResult.TooLarge -> updateEditorTab(tab.id) {
+                    it.copy(loading = false, error = "The file is larger than ${MAX_EDIT_FILE_BYTES / 1024} KB and cannot be opened safely in the editor.")
+                }
+                is DecodeResult.Unsupported -> updateEditorTab(tab.id) {
+                    it.copy(loading = false, error = decoded.reason)
+                }
+            }
+        }
+    }
+
+    /** Applies typing with auto-indent. Only the active tab's state changes, avoiding whole-screen work. */
+    fun onEditorValueChange(tabId: String, newValue: TextFieldValue) {
+        val tab = findEditorTab(tabId) ?: return
+        if (!tab.editable) return
+        var value = newValue
+        val old = tab.value
+        if (old.selection.collapsed && newValue.selection.collapsed && newValue.text.length == old.text.length + 1) {
+            val cursor = newValue.selection.start
+            val indent = autoIndentInsertion(old.text, newValue.text, cursor, tab.language)
+            if (!indent.isNullOrEmpty()) {
+                val text = newValue.text.substring(0, cursor) + indent + newValue.text.substring(cursor)
+                value = TextFieldValue(text, TextRange(cursor + indent.length))
+            }
+        }
+        updateEditorTab(tabId) { it.editValue(value, System.currentTimeMillis()).copy(status = "", externalChange = it.externalChange) }
+    }
+
+    fun undoEditor(tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (!tab.editable || tab.saving) return
+        updateEditorTab(tabId) { it.undo().copy(status = "") }
+    }
+    fun redoEditor(tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (!tab.editable || tab.saving) return
+        updateEditorTab(tabId) { it.redo().copy(status = "") }
+    }
+
+    /** Moves the cursor/selection without creating an undo step (used by find). */
+    fun setEditorSelection(tabId: String, start: Int, end: Int) {
+        updateEditorTab(tabId) {
+            val max = it.value.text.length
+            val s = start.coerceIn(0, max); val e = end.coerceIn(s, max)
+            it.copy(value = it.value.copy(selection = TextRange(s, e)), lastEditAt = 0)
+        }
+    }
+
+    fun replaceEditorSelection(tabId: String, replacement: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (!tab.editable || tab.saving) return
+        val sel = tab.value.selection
+        val start = sel.min.coerceIn(0, tab.value.text.length)
+        val end = sel.max.coerceIn(start, tab.value.text.length)
+        val text = tab.value.text.substring(0, start) + replacement + tab.value.text.substring(end)
+        val value = TextFieldValue(text, TextRange(start + replacement.length))
+        updateEditorTab(tabId) { it.editValue(value, System.currentTimeMillis(), userTyping = false).copy(status = "") }
+    }
+
+    fun replaceAllEditor(tabId: String, query: String, replacement: String, caseSensitive: Boolean) {
+        val tab = findEditorTab(tabId) ?: return
+        if (!tab.editable || tab.saving || query.isEmpty()) return
+        val text = replaceAllText(tab.value.text, query, replacement, caseSensitive)
+        if (text == tab.value.text) return
+        updateEditorTab(tabId) {
+            it.editValue(TextFieldValue(text, TextRange(0)), System.currentTimeMillis(), userTyping = false)
+                .copy(status = "Replaced all matches. Not saved yet.")
+        }
+    }
+
+    fun setEditorScroll(tabId: String, x: Int, y: Int) {
+        updateEditorTab(tabId) { if (it.scrollX == x && it.scrollY == y) it else it.copy(scrollX = x, scrollY = y) }
+    }
+
+    fun clearEditorExternalChange(tabId: String) {
+        updateEditorTab(tabId) { it.copy(externalChange = "") }
+    }
+
+    fun forceCloseEditorTab(tabId: String) {
+        val closing = findEditorTab(tabId) ?: return
+        val remaining = editorTabs.filterNot { it.id == tabId }
+        editorTabs = remaining
+        if (activeEditorTabId == tabId) {
+            activeEditorTabId = remaining.filter { it.projectId == closing.projectId }.firstOrNull()?.id ?: ""
+        }
+    }
+
+    fun discardAndCloseAll(p: Project) {
+        editorTabs = editorTabs.filterNot { it.projectId == p.id }
+        if (findEditorTab(activeEditorTabId)?.projectId != p.id) activeEditorTabId = ""
+        editorOpen = false
+    }
+
+    fun openEditorRecent(p: Project, recent: RecentEditorFile) {
+        openEditorFile(p, recent.source, recent.treeUri, recent.path)
+    }
+
+    /** Discards local edits by returning to the last saved text (or closing a new unsaved tab). */
+    fun discardEditorChanges(tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.isNew) { closeEditorTab(tabId); return }
+        updateEditorTab(tabId) {
+            it.copy(
+                value = TextFieldValue(it.savedText, TextRange(0)), undoStack = emptyList(), redoStack = emptyList(),
+                conflict = "", externalChange = "", status = "Changes discarded.", lastEditAt = 0,
+            )
+        }
+    }
+
+    fun closeEditorTab(tabId: String) {
+        val closing = findEditorTab(tabId) ?: return
+        val remaining = editorTabs.filterNot { it.id == tabId }
+        editorTabs = remaining
+        if (activeEditorTabId == tabId) {
+            val sameProject = remaining.filter { it.projectId == closing.projectId }
+            activeEditorTabId = sameProject.firstOrNull()?.id ?: ""
+        }
+    }
+
+    private fun withEditorPermission(p: Project, tool: String, path: String, cwd: String, label: String, action: () -> Unit) {
+        val target = if (cwd.startsWith("content://")) "saf:$cwd/$path" else "${p.termuxPath}/$path"
+        val req = PermissionRequest(
+            app = if (agentSelected) AppId.OPENCODE else AppId.CHAT, projectId = p.id,
+            category = "file.write", tool = tool, target = target, risk = RiskLevel.MEDIUM, cwd = cwd,
+        )
+        requestPermission(req, label) { action() }
+    }
+
+    /** Saves one tab after approval. [overwrite] is only set after the user explicitly resolves a conflict. */
+    fun saveEditorTab(p: Project, tabId: String, overwrite: Boolean = false) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.loading || tab.error.isNotEmpty() || tab.saving) return
+        if (!tab.writable) {
+            updateEditorTab(tabId) { it.copy(status = "This file is read-only; it cannot be saved here.") }
+            return
+        }
+        if (!tab.dirty && !tab.isNew) return
+        val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
+        val label = (if (tab.isNew) "Create " else "Save ") + tab.path + (if (overwrite) " (overwrite changed file)" else "") +
+            " in " + (if (tab.source == EditorSourceKind.SAF) "the linked SAF folder" else p.termuxPath) + "?"
+        withEditorPermission(p, if (tab.isNew) "create" else "save", tab.path, cwd, label) {
+            performSaveEditorTab(p, tabId, overwrite)
+        }
+    }
+
+    private fun performSaveEditorTab(p: Project, tabId: String, overwrite: Boolean) {
+        val tab = findEditorTab(tabId) ?: return
+        val snapshotText = tab.value.text
+        val bytes = encodeEditedText(snapshotText, tab.encoding, tab.eol)
+        val encodedSha = EditorCodec.sha256Hex(bytes)
+        if (bytes.size > MAX_EDIT_FILE_BYTES) {
+            updateEditorTab(tabId) { it.copy(status = "The file is larger than ${MAX_EDIT_FILE_BYTES / 1024} KB and was not saved.") }
+            return
+        }
+        fun fail(status: String, conflict: String = "", writable: Boolean? = null) {
+            updateEditorTab(tabId) {
+                it.copy(
+                    saving = false, status = status,
+                    conflict = if (conflict.isNotEmpty()) conflict else it.conflict,
+                    writable = writable ?: it.writable,
+                )
+            }
+        }
+        fun succeed(sha: String, modified: Long, writable: Boolean?, message: String) {
+            if (findEditorTab(tabId) == null) return
+            var newer = false
+            updateEditorTab(tabId) { cur ->
+                newer = cur.value.text != snapshotText
+                cur.copy(
+                    savedText = snapshotText, isNew = false, saving = false, conflict = "", externalChange = "",
+                    originalSha = sha, originalModified = modified, writable = writable ?: cur.writable,
+                    status = if (newer) "Saved an earlier version; newer edits are not saved yet." else message,
+                )
+            }
+            store.audit(p.id, "editor.save", tab.path)
+            recordEditorRecent(p.id, tab.source, tab.treeUri, tab.path)
+            notice = if (newer) "Saved an earlier version; newer edits are still unsaved. Build and tests were not run." else message
+        }
+        updateEditorTab(tabId) { it.copy(saving = true, status = "Saving…") }
+        if (tab.source == EditorSourceKind.SAF) {
+            viewModelScope.launch {
+                val ctx = getApplication<Application>()
+                val tree = runCatching { android.net.Uri.parse(tab.treeUri) }.getOrNull()
+                if (tree == null) { fail("The linked folder address is invalid."); return@launch }
+                if (tab.isNew) {
+                    val existing = withContext(Dispatchers.IO) { Workspace.resolve(ctx, tree, tab.path) }
+                    if (existing != null) { fail("A file with this path already exists."); return@launch }
+                    val parent = tab.path.substringBeforeLast('/', "")
+                    val name = tab.path.substringAfterLast('/')
+                    val created = withContext(Dispatchers.IO) { Workspace.createFileBytes(ctx, tree, parent, name, bytes) }
+                    if (created == null) {
+                        fail("Could not create the file. The folder may be read-only or access was revoked.")
+                        return@launch
+                    }
+                    val info = withContext(Dispatchers.IO) { Workspace.info(ctx, tree, tab.path) }
+                    succeed(encodedSha, info?.modified ?: System.currentTimeMillis(), info?.writable, "Saved. Build and tests were not run.")
+                    return@launch
+                }
+                val resolved = withContext(Dispatchers.IO) { Workspace.resolve(ctx, tree, tab.path) }
+                if (resolved == null) {
+                    fail("The file is missing or access to the linked folder was revoked.")
+                    return@launch
+                }
+                val current = withContext(Dispatchers.IO) { Workspace.readBytes(ctx, tree, tab.path, MAX_EDIT_FILE_BYTES) }
+                when {
+                    current is Workspace.ReadResult.Failed -> fail(current.reason)
+                    current is Workspace.ReadResult.Ok && !current.info.writable ->
+                        fail("This folder is read-only; nothing was saved.", writable = false)
+                    current is Workspace.ReadResult.Ok && !overwrite && EditorCodec.sha256Hex(current.bytes) != tab.originalSha -> {
+                        fail(
+                            "Save paused: reload or overwrite explicitly.",
+                            conflict = "CONFLICT: the file changed on disk since it was opened. Nothing was overwritten.",
+                        )
+                    }
+                    else -> {
+                        val ok = withContext(Dispatchers.IO) { Workspace.writeBytes(ctx, resolved.second, bytes) }
+                        if (!ok) {
+                            fail("Could not save. The folder may be read-only or access was revoked.")
+                            return@launch
+                        }
+                        val info = withContext(Dispatchers.IO) { Workspace.info(ctx, tree, tab.path) }
+                        succeed(encodedSha, info?.modified ?: System.currentTimeMillis(), info?.writable, "Saved. Build and tests were not run.")
+                    }
+                }
+            }
+            return
+        }
+        // Termux-managed workspace: validate with the execution router, then write atomically in project.sh.
+        viewModelScope.launch {
+            val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "efile-write")
+            if (!plan.ready) { fail(plan.blockedReason); return@launch }
+            val mode = if (tab.isNew) "create" else if (overwrite) "overwrite" else "update"
+            val expected = if (tab.isNew) "-" else tab.originalSha
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    Termux.project(getApplication(), "efile-write", p.slug, editorWriteArg(tab.path, expected, mode),
+                        input = encodeBase64(bytes), timeoutMs = 30_000)
+                }
+            }
+            if (findEditorTab(tabId) == null) return@launch
+            val out = r.getOrNull()
+            if (out == null || !out.ok) {
+                val why = out?.text?.takeIf { it.isNotBlank() } ?: termuxFailure(r.exceptionOrNull())
+                val conflict = why.contains("CONFLICT", ignoreCase = true)
+                fail(if (conflict) "Save paused: reload or overwrite explicitly." else why, conflict = if (conflict) why else "")
+                cacheInvalidateEditor(p.slug)
+                return@launch
+            }
+            val stat = parseEditorStat(out.text)
+            val newSha = stat?.sha ?: encodedSha
+            val message = "Saved. Build and tests were not run."
+            cacheInvalidateEditor(p.slug)
+            succeed(
+                newSha, stat?.modified ?: System.currentTimeMillis(), true,
+                if (stat == null) "Saved, but the new file status could not be verified. Build and tests were not run." else message,
+            )
+        }
+    }
+
+    private fun cacheInvalidateEditor(slug: String) { capabilityCache.invalidate(slug) }
+
+    /** Checks the disk for external changes without overwriting or auto-reloading the buffer. */
+    fun checkEditorTabOnDisk(p: Project, tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.loading || tab.saving || tab.error.isNotEmpty() || tab.isNew) return
+        viewModelScope.launch {
+            var change: String
+            if (tab.source == EditorSourceKind.SAF) {
+                val ctx = getApplication<Application>()
+                val tree = runCatching { android.net.Uri.parse(tab.treeUri) }.getOrNull()
+                val r = if (tree == null) null else withContext(Dispatchers.IO) { Workspace.readBytes(ctx, tree, tab.path, MAX_EDIT_FILE_BYTES) }
+                change = when (r) {
+                    is Workspace.ReadResult.Ok -> if (EditorCodec.sha256Hex(r.bytes) != tab.originalSha)
+                        "The file changed on disk after it was opened." else ""
+                    is Workspace.ReadResult.Failed -> "The file is no longer readable: ${r.reason}"
+                    null -> "The linked folder address is invalid."
+                }
+            } else {
+                val plan = planEditorOp(p, TaskCategory.FILE_READ, "efile-stat")
+                if (!plan.ready) {
+                    change = ""
+                } else {
+                    val out = withContext(Dispatchers.IO) {
+                        runCatching { Termux.project(getApplication(), "efile-stat", p.slug, tab.path, timeoutMs = 15_000) }.getOrNull()
+                    }
+                    change = when {
+                        out == null || !out.ok -> "The file is no longer readable on disk: " + (out?.text?.lineSequence()?.firstOrNull().orEmpty().ifBlank { "Termux did not answer." })
+                        else -> parseEditorStat(out.text)?.let { stat ->
+                            if (stat.sha != tab.originalSha) "The file changed on disk after it was opened." else ""
+                        } ?: "The file status could not be verified on disk."
+                    }
+                }
+            }
+            updateEditorTab(tabId) {
+                if (it.isNew || it.loading || it.saving || it.error.isNotEmpty()) it
+                else it.copy(externalChange = change)
+            }
+        }
+    }
+
+    /** Reloads a tab from disk. The UI asks before calling this when there are unsaved edits. */
+    fun reloadEditorTab(p: Project, tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.saving) return
+        updateEditorTab(tabId) { it.copy(loading = true, error = "", conflict = "", externalChange = "", status = "Reloading…") }
+        viewModelScope.launch {
+            if (tab.source == EditorSourceKind.SAF) loadSafTab(p, tab.copy(loading = true)) else loadTermuxTab(p, tab.copy(loading = true))
+        }
+    }
+
+    fun renameEditorTab(p: Project, tabId: String, newPath: String) {
+        val tab = findEditorTab(tabId) ?: return
+        validateEditorPath(newPath)?.let { why -> updateEditorTab(tabId) { it.copy(status = why) }; return }
+        if (newPath == tab.path) return
+        if (tab.saving || tab.loading) return
+        if (tab.isNew) {
+            // A never-saved buffer can simply be renamed locally before its first save.
+            updateEditorTab(tabId) { it.copy(path = newPath, language = detectLanguage(newPath, it.value.text), status = "New path set; not saved yet.") }
+            return
+        }
+        val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
+        withEditorPermission(p, "rename", tab.path, cwd, "Rename ${tab.path} to $newPath?") {
+            performRenameEditorTab(p, tabId, newPath)
+        }
+    }
+
+    private fun performRenameEditorTab(p: Project, tabId: String, newPath: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.source == EditorSourceKind.SAF) {
+            if (tab.path.substringBeforeLast('/', "") != newPath.substringBeforeLast('/', "")) {
+                updateEditorTab(tabId) { it.copy(status = "Renaming inside SAF only supports the same folder.") }
+                return
+            }
+            viewModelScope.launch {
+                val ctx = getApplication<Application>()
+                val tree = runCatching { android.net.Uri.parse(tab.treeUri) }.getOrNull()
+                val resolved = tree?.let { withContext(Dispatchers.IO) { Workspace.resolve(ctx, it, tab.path) } }
+                val exists = tree?.let { withContext(Dispatchers.IO) { Workspace.resolve(ctx, it, newPath) != null } } ?: false
+                val name = newPath.substringAfterLast('/')
+                val ok = resolved != null && !exists && withContext(Dispatchers.IO) { Workspace.rename(ctx, resolved.second, name) }
+                if (findEditorTab(tabId) == null) return@launch
+                if (!ok) updateEditorTab(tabId) {
+                    it.copy(status = if (exists) "A file with this path already exists." else "Could not rename. The file may be read-only or the name is already used.")
+                }
+                else {
+                    updateEditorTab(tabId) {
+                        it.copy(path = newPath, language = detectLanguage(newPath, it.value.text), status = "Renamed. Not built or tested.")
+                    }
+                    recordEditorRecent(p.id, tab.source, tab.treeUri, newPath)
+                    store.audit(p.id, "editor.rename", "${tab.path} -> $newPath")
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "efile-rename")
+            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = plan.blockedReason) }; return@launch }
+            val out = withContext(Dispatchers.IO) {
+                runCatching { Termux.project(getApplication(), "efile-rename", p.slug, tab.path + "\n" + newPath, timeoutMs = 30_000) }.getOrNull()
+            }
+            if (findEditorTab(tabId) == null) return@launch
+            if (out == null || !out.ok) {
+                updateEditorTab(tabId) { it.copy(status = out?.text?.takeIf { t -> t.isNotBlank() } ?: "Could not rename the file.") }
+                return@launch
+            }
+            val stat = parseEditorStat(out.text)
+            updateEditorTab(tabId) {
+                it.copy(
+                    path = newPath, language = detectLanguage(newPath, it.value.text),
+                    originalSha = stat?.sha ?: it.originalSha, originalModified = stat?.modified ?: it.originalModified,
+                    writable = true, status = "Renamed. Not built or tested.",
+                )
+            }
+            recordEditorRecent(p.id, tab.source, tab.treeUri, newPath)
+            store.audit(p.id, "editor.rename", "${tab.path} -> $newPath")
+            cacheInvalidateEditor(p.slug)
+        }
+    }
+
+    fun deleteEditorTabFile(p: Project, tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.isNew) { closeEditorTab(tabId); return }
+        if (tab.saving || tab.loading) return
+        val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
+        withEditorPermission(p, "delete", tab.path, cwd, "Delete ${tab.path}? This cannot be undone.") {
+            performDeleteEditorTab(p, tabId)
+        }
+    }
+
+    private fun performDeleteEditorTab(p: Project, tabId: String) {
+        val tab = findEditorTab(tabId) ?: return
+        if (tab.source == EditorSourceKind.SAF) {
+            viewModelScope.launch {
+                val ctx = getApplication<Application>()
+                val tree = runCatching { android.net.Uri.parse(tab.treeUri) }.getOrNull()
+                val resolved = tree?.let { withContext(Dispatchers.IO) { Workspace.resolve(ctx, it, tab.path) } }
+                val ok = resolved != null && withContext(Dispatchers.IO) { Workspace.delete(ctx, resolved.second) }
+                if (!ok) updateEditorTab(tabId) { it.copy(status = "Could not delete the file. It may be read-only or access was revoked.") }
+                else {
+                    closeEditorTab(tabId)
+                    editorRecents = editorRecents.filterNot { it.projectId == p.id && it.source == tab.source && it.treeUri == tab.treeUri && it.path == tab.path }
+                    store.audit(p.id, "editor.delete", tab.path)
+                    notice = "Deleted ${tab.path}."
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "remove")
+            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = plan.blockedReason) }; return@launch }
+            val out = withContext(Dispatchers.IO) {
+                runCatching { Termux.project(getApplication(), "remove", p.slug, tab.path, timeoutMs = 30_000) }.getOrNull()
+            }
+            if (findEditorTab(tabId) == null) return@launch
+            if (out == null || !out.ok) {
+                updateEditorTab(tabId) { it.copy(status = out?.text?.takeIf { t -> t.isNotBlank() } ?: "Could not delete the file.") }
+                return@launch
+            }
+            closeEditorTab(tabId)
+            editorRecents = editorRecents.filterNot { it.projectId == p.id && it.source == tab.source && it.treeUri == tab.treeUri && it.path == tab.path }
+            store.audit(p.id, "editor.delete", tab.path)
+            cacheInvalidateEditor(p.slug)
+            notice = "Deleted ${tab.path}."
+        }
+    }
+
     // ---- Workspace bridge: SAF folder ↔ managed copy under ~/projects/<slug> ----
 
     fun workspaceOf(p: Project): ProjectWorkspace? = store.workspace(p.id)
@@ -1969,6 +2793,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                         })
                         wire.put(assistant)
                         for (c in calls) {
+                            if (stopped) break
                             val out = executeMcpTool(AppId.CHAT, c.name, c.arguments)
                             wire.put(JSONObject().put("role", "tool").put("tool_call_id", c.id).put("content", out))
                         }
@@ -2081,6 +2906,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun stop() {
         stopped = true
+        // Only this chat's tool calls; gateway and project approvals stay queued.
+        approvals.list().filter { it.request.app == AppId.CHAT && it.request.category == "mcp" }
+            .forEach { cancelPending(it.id) }
         if (agentMode) viewModelScope.launch(Dispatchers.IO) { runCatching { Agent.abort() } }
         else {
             val p = provider

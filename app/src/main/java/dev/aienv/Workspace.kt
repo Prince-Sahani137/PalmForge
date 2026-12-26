@@ -99,6 +99,88 @@ object Workspace {
         true
     }.getOrDefault(false)
 
+    data class DocumentInfo(val size: Long, val modified: Long, val writable: Boolean, val mime: String)
+
+    /** Metadata for a document inside the granted tree; null when missing or unreadable. */
+    fun info(context: Context, tree: Uri, relative: String): DocumentInfo? {
+        val resolved = resolve(context, tree, relative) ?: return null
+        return runCatching {
+            context.contentResolver.query(
+                resolved.second,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_FLAGS,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null, null, null,
+            )?.use { c ->
+                if (!c.moveToFirst()) return null
+                val flags = if (c.isNull(2)) 0 else c.getInt(2)
+                DocumentInfo(
+                    size = if (c.isNull(0)) -1L else c.getLong(0),
+                    modified = if (c.isNull(1)) 0L else c.getLong(1),
+                    writable = (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0,
+                    mime = c.getString(3).orEmpty(),
+                )
+            }
+        }.getOrNull()
+    }
+
+    sealed interface ReadResult {
+        data class Ok(val bytes: ByteArray, val info: DocumentInfo) : ReadResult
+        data class Failed(val reason: String) : ReadResult
+    }
+
+    /** Reads raw document bytes without decoding them. Refuses missing, revoked or oversized files. */
+    fun readBytes(context: Context, tree: Uri, relative: String, limit: Int): ReadResult {
+        val info = info(context, tree, relative) ?: return ReadResult.Failed("The file is missing or access to the linked folder was revoked.")
+        if (info.size > limit) return ReadResult.Failed("The file is larger than ${limit / 1024} KB and cannot be opened safely in the editor.")
+        val resolved = resolve(context, tree, relative) ?: return ReadResult.Failed("The file is missing or access to the linked folder was revoked.")
+        return try {
+            val bytes = context.contentResolver.openInputStream(resolved.second)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (out.size() + n > limit) return ReadResult.Failed("The file is larger than ${limit / 1024} KB and cannot be opened safely in the editor.")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } ?: return ReadResult.Failed("Could not open the file. It may be read-only or inaccessible.")
+            ReadResult.Ok(bytes, info)
+        } catch (_: SecurityException) {
+            ReadResult.Failed("Permission to read this folder was revoked.")
+        } catch (_: Exception) {
+            ReadResult.Failed("Could not read the file. It may be read-only or inaccessible.")
+        }
+    }
+
+    /** Writes raw bytes over an existing document. SAF has no atomic rename-replace API. */
+    fun writeBytes(context: Context, uri: Uri, bytes: ByteArray): Boolean = try {
+        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } != null
+    } catch (_: SecurityException) {
+        false
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Creates a new document and writes bytes. Returns the new document URI or null. */
+    fun createFileBytes(context: Context, tree: Uri, parentRelative: String, name: String, bytes: ByteArray): Uri? {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." || '/' in clean || '\\' in clean) return null
+        val parent = resolve(context, tree, parentRelative)?.second ?: return null
+        val created = runCatching {
+            DocumentsContract.createDocument(context.contentResolver, parent, "text/plain", clean)
+        }.getOrNull() ?: return null
+        if (bytes.isNotEmpty() && !writeBytes(context, created, bytes)) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, created) }
+            return null
+        }
+        return created
+    }
+
     fun createFile(context: Context, tree: Uri, parentRelative: String, name: String, content: String = ""): Uri? = runCatching {
         val clean = name.trim()
         if (clean.isEmpty() || clean == "." || clean == ".." || '/' in clean || '\\' in clean) return null

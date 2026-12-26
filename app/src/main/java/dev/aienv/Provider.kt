@@ -11,6 +11,13 @@ data class ChatTool(val name: String, val description: String, val parameters: J
 /** A tool call requested by the model. */
 data class ToolCall(val id: String, val name: String, val arguments: String)
 
+/** Why a finished stream must be rejected, or null. A finish_reason counts as an ending without [DONE]. */
+fun streamProblem(done: Boolean, finish: String, hasToolCalls: Boolean): String? = when {
+    !done && finish.isEmpty() -> "The reply was cut off before it finished."
+    hasToolCalls && finish == "length" -> "The tool call was cut off by the length limit, so it was not run."
+    else -> null
+}
+
 /** OpenAI-compatible adapter. All calls block, so run them off the main thread. */
 class Provider(private val base: String, private val key: String) {
     init {
@@ -78,6 +85,7 @@ class Provider(private val base: String, private val key: String) {
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         c.check()
         var done = false
+        var finish = ""
         val calls = sortedMapOf<Int, CallBuilder>()
         c.inputStream.bufferedReader().useLines { lines ->
             for (line in lines) {
@@ -86,7 +94,9 @@ class Provider(private val base: String, private val key: String) {
                 if (data == "[DONE]") { done = true; break }
                 val json = JSONObject(data)
                 json.optJSONObject("error")?.let { error(it.optString("message", "Stream failed")) }
-                val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                if (!choice.isNull("finish_reason")) finish = choice.optString("finish_reason")
+                val delta = choice.optJSONObject("delta") ?: continue
                 if (!delta.isNull("content")) delta.optString("content").takeIf { it.isNotEmpty() }?.let(onDelta)
                 delta.optJSONArray("tool_calls")?.let { tc ->
                     for (i in 0 until tc.length()) {
@@ -105,7 +115,7 @@ class Provider(private val base: String, private val key: String) {
         }
         active = null
         // Some providers end with finish_reason without sending [DONE].
-        if (!done && calls.isEmpty()) check(done) { "The reply was cut off before it finished." }
+        streamProblem(done, finish, calls.isNotEmpty())?.let { error(it) }
         if (calls.isNotEmpty()) {
             onToolCalls(calls.values.map { c ->
                 ToolCall(c.id.ifEmpty { "call_${c.name.hashCode()}" }, c.name.toString(), c.args.toString().ifEmpty { "{}" })

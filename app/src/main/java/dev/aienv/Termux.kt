@@ -30,7 +30,10 @@ object Termux {
      * Runs assets/project.sh in Termux and returns its exit status and output.
      * [input] is delivered on stdin (never in the command line) for Git tokens and ZIP imports.
      */
-    suspend fun project(context: Context, op: String, slug: String, arg: String, input: String? = null): TermuxOut {
+    suspend fun project(
+        context: Context, op: String, slug: String, arg: String, input: String? = null,
+        timeoutMs: Long = 660_000,
+    ): TermuxOut {
         val script = context.assets.open("project.sh").bufferedReader().use { it.readText() }
         val id = ids.incrementAndGet()
         val answer = CompletableDeferred<TermuxOut>()
@@ -48,7 +51,7 @@ object Termux {
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", done)
             if (input != null) run.putExtra("com.termux.RUN_COMMAND_STDIN", "$input\n")
             checkNotNull(context.startService(run)) { "Termux was not found." }
-            return withTimeoutOrNull(660_000) { answer.await() }
+            return withTimeoutOrNull(timeoutMs) { answer.await() }
                 ?: TermuxOut(false, -1, "Termux did not answer. Check that allow-external-apps is enabled.")
         } finally {
             waiting.remove(id)
