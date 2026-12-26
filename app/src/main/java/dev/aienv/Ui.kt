@@ -145,8 +145,13 @@ fun App(vm: ChatModel = viewModel()) {
         Picker(vm, search, { picking = false; connect = ""; page = "Settings" }) { picking = false }
     }
     vm.pending?.let { p ->
+        val remaining = (p.expiresAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        LaunchedEffect(p.id, remaining) {
+            kotlinx.coroutines.delay(remaining)
+            vm.expireApprovals()
+        }
         AlertDialog(
-            onDismissRequest = { vm.denyPending() },
+            onDismissRequest = { vm.denyPending(p.id) },
             title = { Text("Allow this action?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -154,15 +159,20 @@ fun App(vm: ChatModel = viewModel()) {
                     Text("Risk: ${p.request.risk}", color = if (p.request.risk == RiskLevel.HIGH) colors.error else colors.onSurfaceVariant)
                     Text("Scope: ${p.request.projectId.ifEmpty { "no project" }} · ${p.request.tool}", color = colors.onSurfaceVariant, fontSize = 12.sp)
                     SelectionContainer { Text(p.label, modifier = Modifier.fillMaxWidth(), fontSize = 13.sp) }
+                    if (p.request.cwd.isNotEmpty()) SelectionContainer {
+                        Text("Working directory: ${p.request.cwd}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                    if (vm.pendingApprovals.size > 1) Text("${vm.pendingApprovals.size - 1} more request(s) waiting.",
+                        color = colors.onSurfaceVariant, fontSize = 11.sp)
                     Text("Always allow covers only this exact action in this scope.",
                         color = colors.onSurfaceVariant, fontSize = 11.sp)
                 }
             },
-            confirmButton = { Button({ vm.approvePending(false) }) { Text("Allow once") } },
+            confirmButton = { Button({ vm.approvePending(false, p.id) }) { Text("Allow once") } },
             dismissButton = {
                 Row {
-                    TextButton({ vm.approvePending(true) }) { Text("Always allow") }
-                    TextButton({ vm.denyPending() }) { Text("Deny") }
+                    TextButton({ vm.approvePending(true, p.id) }) { Text("Always allow") }
+                    TextButton({ vm.denyPending(p.id) }) { Text("Deny") }
                 }
             },
         )

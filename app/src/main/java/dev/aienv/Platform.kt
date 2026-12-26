@@ -31,6 +31,8 @@ data class PermissionRequest(
     val category: String = "",
     val target: String = "",
     val risk: RiskLevel = RiskLevel.MEDIUM,
+    /** Working directory the operation will run in, when it is known. */
+    val cwd: String = "",
 )
 
 data class PermissionPolicy(
@@ -83,98 +85,6 @@ object PermissionRules {
         if (matching.any { it.decision == "allow" }) return PermissionDecision.ALLOW
         return if (req.risk == RiskLevel.LOW && req.category in READ_ONLY) PermissionDecision.ALLOW else PermissionDecision.ASK
     }
-}
-
-/** Shell risk classification. Read-only inspection is LOW; state changes are MEDIUM; dangerous ones are HIGH. */
-object ShellRisk {
-    private val HIGH_WORDS = setOf("sudo", "su", "doas", "mkfs", "dd", "fdisk", "parted", "shutdown", "reboot", "halt", "poweroff", "mount", "umount", "insmod", "rmmod")
-    private val HIGH_CMD = setOf("pkg", "apt", "apt-get", "dpkg", "pip", "pip3", "npm", "pnpm", "yarn", "gem", "cargo", "go", "chmod", "chown", "chgrp", "kill", "pkill", "killall", "termux-setup-storage", "ssh", "scp", "rsync", "nc", "ncat", "socat", "termux-reload-settings")
-    private val LOW_CMD = setOf("ls", "ll", "la", "cat", "head", "tail", "less", "more", "pwd", "wc", "grep", "egrep", "fgrep", "rg", "find", "which", "whereis", "type", "stat", "file", "du", "df", "ps", "top", "free", "uname", "whoami", "id", "date", "cal", "env", "printenv", "sort", "uniq", "cut", "tr", "diff", "cmp", "tree", "realpath", "dirname", "basename", "echo", "printf", "test", "true", "false", "sleep", "clear", "history", "node", "python", "python3", "java", "gradle", "git")
-    private val MEDIUM_CMD = setOf("mkdir", "rmdir", "touch", "cp", "mv", "ln", "tee", "tar", "zip", "unzip", "gzip", "gunzip", "sed", "awk", "xargs", "find", "curl", "wget", "bash", "sh", "zsh", "exec", "source")
-
-    /** Splits a command line into simple commands, keeping quoted text together. */
-    private fun segments(command: String): List<List<String>> {
-        val out = mutableListOf<List<String>>()
-        val cur = mutableListOf<String>()
-        val sb = StringBuilder()
-        var quote: Char? = null
-        var i = 0
-        val s = command
-        fun endWord() { if (sb.isNotEmpty()) { cur.add(sb.toString()); sb.clear() } }
-        fun endCmd() { endWord(); if (cur.isNotEmpty()) out.add(cur.toList()); cur.clear() }
-        while (i < s.length) {
-            val c = s[i]
-            if (quote != null) {
-                if (c == quote) quote = null else sb.append(c)
-                i++; continue
-            }
-            when {
-                c == '\'' || c == '"' -> { quote = c; i++ }
-                c == '\\' && i + 1 < s.length -> { sb.append(s[i + 1]); i += 2 }
-                c == ';' -> { endCmd(); i++ }
-                c == '&' && i + 1 < s.length && s[i + 1] == '&' -> { endCmd(); i += 2 }
-                c == '|' && i + 1 < s.length && s[i + 1] == '|' -> { endCmd(); i += 2 }
-                c == '|' -> { endCmd(); i++ }
-                c == '&' && (i == 0 || s[i - 1] != '>') && (i + 1 >= s.length || s[i + 1] != '>') -> { endCmd(); i++ }
-                c == '\n' -> { endCmd(); i++ }
-                c == '>' || c == '<' -> { endWord(); i++; if (i < s.length && s[i] == '>') i++ }
-                c.isWhitespace() -> { endWord(); i++ }
-                else -> { sb.append(c); i++ }
-            }
-        }
-        endCmd()
-        return out
-    }
-
-    /** Substitution like $(...) or `...` can hide any command, so it is always HIGH. */
-    private fun hasSubstitution(command: String) = command.contains("\$(") || command.contains('`') || command.contains("<(") || command.contains(">(")
-
-    fun classify(command: String): RiskLevel {
-        val command = command.trim()
-        if (command.isEmpty()) return RiskLevel.LOW
-        if (hasSubstitution(command)) return RiskLevel.HIGH
-        var risk = RiskLevel.LOW
-        val rawSegments = segments(command)
-        for (words in rawSegments) {
-            // Skip leading VAR=value assignments.
-            val w = words.dropWhile { Regex("^[A-Za-z_][A-Za-z0-9_]*=").containsMatchIn(it) }
-            if (w.isEmpty()) continue
-            val cmd = w[0].substringAfterLast('/')
-            val text = words.joinToString(" ")
-            // Classic dangerous patterns.
-            if (cmd == "rm" && w.any { it == "-rf" || it == "-fr" || it == "-r" || it == "--recursive" || it == "-R" }) return RiskLevel.HIGH
-            if (cmd == "rm" && w.any { it == "/" || it == "~" || it == "\$HOME" || it.endsWith("/*") }) return RiskLevel.HIGH
-            if ((cmd == "curl" || cmd == "wget") && rawSegments.any { it.firstOrNull()?.substringAfterLast('/') in setOf("sh", "bash", "zsh") }) return RiskLevel.HIGH
-            if (cmd in HIGH_WORDS) return RiskLevel.HIGH
-            if (cmd in HIGH_CMD) {
-                // Version checks are harmless; package installs and permission changes are not.
-                val harmless = w.size > 1 && w[1] in setOf("--version", "-v", "-V", "version", "--help", "-h")
-                if (!harmless) {
-                    if (cmd == "npm" && w.getOrNull(1) in setOf("ls", "list", "outdated", "view", "audit", "run")) { risk = maxRisk(risk, RiskLevel.MEDIUM) }
-                    else if (cmd == "pip" || cmd == "pip3" || cmd == "npm" || cmd == "pkg" || cmd == "apt" || cmd == "apt-get") return RiskLevel.HIGH
-                    else risk = maxRisk(risk, RiskLevel.MEDIUM)
-                }
-            }
-            if (cmd == "git") {
-                val sub = w.getOrNull(1) ?: ""
-                risk = maxRisk(risk, when (sub) {
-                    in setOf("status", "diff", "log", "branch", "show", "rev-parse", "remote", "ls-files", "blame", "grep", "tag") -> RiskLevel.LOW
-                    in setOf("push", "reset", "clean", "rebase", "config", "filter-branch", "update-ref") -> if (sub == "push") RiskLevel.HIGH else RiskLevel.MEDIUM
-                    else -> RiskLevel.MEDIUM
-                })
-            }
-            if (text.contains(" >") || text.contains(">>")) risk = maxRisk(risk, RiskLevel.MEDIUM)
-            if (cmd in LOW_CMD) {
-                // node/python/gradle/java can execute arbitrary project code.
-                val harmless = w.size > 1 && w[1] in setOf("--version", "-v", "-V", "--help", "-h")
-                if (cmd in setOf("node", "python", "python3", "gradle", "java") && w.size > 1 && !harmless) risk = maxRisk(risk, RiskLevel.MEDIUM)
-            } else if (cmd in MEDIUM_CMD) risk = maxRisk(risk, RiskLevel.MEDIUM)
-            else if (cmd !in HIGH_CMD && cmd !in HIGH_WORDS) risk = maxRisk(risk, RiskLevel.MEDIUM)
-        }
-        return risk
-    }
-
-    private fun maxRisk(a: RiskLevel, b: RiskLevel) = if (b.ordinal > a.ordinal) b else a
 }
 
 /** Shared permission store backed by SQLite. All modules ask this engine before sensitive work. */

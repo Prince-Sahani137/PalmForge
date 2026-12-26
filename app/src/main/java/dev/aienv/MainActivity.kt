@@ -24,15 +24,19 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Something waiting for the user's decision from the shared permission engine. */
-data class PendingApproval(val request: PermissionRequest, val label: String, val action: () -> Unit)
-
 class ChatModel(app: Application) : AndroidViewModel(app) {
     val settings = Settings(app)
     private val store = Store(app)
     val permissions = PermissionEngine(store)
     val jobs = JobManager(store)
-    var pending by mutableStateOf<PendingApproval?>(null); private set
+    private val approvals = ApprovalQueue()
+    private data class ApprovalAction(
+        val request: PermissionRequest, val label: String,
+        val run: (() -> Unit)? = null, val waiter: CompletableDeferred<Boolean>? = null,
+    )
+    private val approvalActions = java.util.concurrent.ConcurrentHashMap<String, ApprovalAction>()
+    var pendingApprovals by mutableStateOf<List<PendingApproval>>(emptyList()); private set
+    val pending: PendingApproval? get() = pendingApprovals.firstOrNull()
     var policies by mutableStateOf(emptyList<PermissionPolicy>()); private set
     var jobsList by mutableStateOf(store.jobs(30)); private set
     var projects by mutableStateOf(store.projects()); private set
@@ -130,47 +134,120 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         notice = "All saved approvals were revoked."
     }
 
-    /** Shared gate: allowed operations run, denied ones stop, everything else opens the approval dialog. */
+    private fun sessionKey(req: PermissionRequest): String = "${req.app}:${store.chat}:${req.projectId}"
+
+    private fun refreshPending() {
+        for (e in approvals.expireDue()) dropApprovalAction(e.id)?.waiter?.complete(false)
+        pendingApprovals = approvals.list()
+    }
+
+    private fun dropApprovalAction(id: String): ApprovalAction? = approvalActions.remove(id)
+
+    private fun enqueueApproval(req: PermissionRequest, label: String, action: ApprovalAction): PendingApproval? {
+        val entry = approvals.add(req, label, sessionKey(req))
+        if (entry == null) {
+            notice = "Too many approvals are waiting. Finish or cancel one first."
+            return null
+        }
+        approvalActions[entry.id] = action
+        refreshPending()
+        return entry
+    }
+
+    /** Drops due approvals; called by the UI timer so waiters are rejected without user action. */
+    fun expireApprovals() {
+        val expired = approvals.expireDue()
+        expired.forEach { dropApprovalAction(it.id)?.waiter?.complete(false) }
+        pendingApprovals = approvals.list()
+    }
+
+    /** Shared gate: allowed operations run, denied ones stop, everything else is queued independently. */
     fun requestPermission(req: PermissionRequest, label: String, action: () -> Unit): Boolean {
         return when (permissions.decide(req)) {
             PermissionDecision.ALLOW -> { action(); true }
             PermissionDecision.DENY -> { permissions.record(req, "denied_by_policy"); notice = "Blocked by a saved permission policy."; false }
-            PermissionDecision.ASK -> { pending = PendingApproval(req, label, action); false }
+            PermissionDecision.ASK -> { enqueueApproval(req, label, ApprovalAction(req, label, run = action)); false }
         }
     }
 
-    private var permissionWaiter: CompletableDeferred<Boolean>? = null
-
-    fun approvePending(always: Boolean) {
-        val p = pending ?: return
-        pending = null
-        permissions.record(p.request, if (always) "allowed_always" else "allowed_once")
-        if (always) { permissions.allow(p.request); refreshPolicies() }
-        val wait = permissionWaiter; permissionWaiter = null
-        p.action()
-        wait?.complete(true)
+    /** Approves one exact pending request. Passing no ID only targets the currently shown request. */
+    fun approvePending(always: Boolean, id: String? = null) {
+        val targetId = id ?: pending?.id ?: return
+        val decision = approvals.decide(targetId, allow = true)
+        val entry = decision.entry
+        if (decision.outcome != ApprovalOutcome.APPROVED || entry == null) {
+            if (decision.outcome == ApprovalOutcome.EXPIRED && entry != null) {
+                dropApprovalAction(entry.id)?.waiter?.complete(false)
+                notice = "That approval expired."
+            } else if (decision.outcome == ApprovalOutcome.DUPLICATE) notice = "That approval was already handled."
+            else notice = "That request is no longer valid."
+            refreshPending()
+            return
+        }
+        val action = dropApprovalAction(entry.id)
+        if (action == null || !entry.binds(action.request)) {
+            action?.waiter?.complete(false)
+            notice = "The pending action changed and was not run."
+            refreshPending()
+            return
+        }
+        // Re-check the exact request after consuming it: a policy or session change wins over a stale dialog.
+        val recheck = permissions.decide(entry.request)
+        if (recheck == PermissionDecision.DENY) {
+            permissions.record(entry.request, "denied_by_policy")
+            action.waiter?.complete(false)
+            notice = "Blocked by a saved permission policy."
+            refreshPending()
+            return
+        }
+        permissions.record(entry.request, if (always) "allowed_always" else "allowed_once")
+        if (always) { permissions.allow(entry.request); refreshPolicies() }
+        refreshPending()
+        if (action.waiter != null) action.waiter.complete(true) else action.run?.invoke()
     }
 
-    fun denyPending() {
-        val p = pending ?: return
-        pending = null
-        permissions.record(p.request, "denied")
-        val wait = permissionWaiter; permissionWaiter = null
-        wait?.complete(false)
-        notice = "Denied."
+    fun denyPending(id: String? = null) {
+        val targetId = id ?: pending?.id ?: return
+        val decision = approvals.decide(targetId, allow = false)
+        if (decision.outcome == ApprovalOutcome.DENIED && decision.entry != null) {
+            permissions.record(decision.entry.request, "denied")
+            dropApprovalAction(decision.entry.id)?.waiter?.complete(false)
+            notice = "Denied."
+        }
+        refreshPending()
     }
 
-    /** Suspending gate used inside chat tool loops. */
+    /** Cancels one queued approval, or all of them when [id] is null. */
+    fun cancelPending(id: String? = null) {
+        if (id == null) {
+            approvals.cancelAll().forEach { dropApprovalAction(it.id)?.waiter?.complete(false) }
+        } else {
+            approvals.cancel(id).entry?.let { dropApprovalAction(it.id)?.waiter?.complete(false) }
+        }
+        refreshPending()
+    }
+
+    /** Suspending gate used inside chat tool loops. Each call has its own deferred waiter. */
     suspend fun awaitPermission(req: PermissionRequest, label: String): Boolean = when (permissions.decide(req)) {
         PermissionDecision.ALLOW -> { permissions.record(req, "allowed_by_policy"); true }
         PermissionDecision.DENY -> { permissions.record(req, "denied_by_policy"); notice = "Blocked by a saved permission policy."; false }
         PermissionDecision.ASK -> {
-            val d = CompletableDeferred<Boolean>()
-            withContext(Dispatchers.Main.immediate) {
-                permissionWaiter = d
-                pending = PendingApproval(req, label, {})
+            val waiter = CompletableDeferred<Boolean>()
+            val entry = withContext(Dispatchers.Main.immediate) {
+                enqueueApproval(req, label, ApprovalAction(req, label, waiter = waiter))
+            } ?: return false
+            try {
+                val remaining = (entry.expiresAt - System.currentTimeMillis()).coerceAtLeast(1)
+                withTimeout(remaining) { waiter.await() }
+            } catch (_: TimeoutCancellationException) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { cancelPending(entry.id) }
+                false
+            } catch (e: CancellationException) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { cancelPending(entry.id) }
+                throw e
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { cancelPending(entry.id) }
             }
-            d.await()
         }
     }
 
@@ -179,7 +256,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         stop()
         stopTelegram()
         stopWhatsApp()
-        if (pending != null) denyPending()
+        cancelPending()
         viewModelScope.launch {
             runCatching { Agent.shutdown(getApplication()) }
             Agent.asks = emptyList()
@@ -384,16 +461,18 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Gate for project operations that change files or run commands. */
     fun projectOp(p: Project, op: String, arg: String = "") {
         val (category, risk, target) = when (op) {
-            "run" -> Triple("shell", ShellRisk.classify(arg), arg)
+            "run" -> Triple("shell", ShellRisk.classify(arg, p.termuxPath), arg)
             "write", "remove" -> Triple("file.write", RiskLevel.MEDIUM, "${p.termuxPath}/${arg.substringBefore('\n')}")
-            "push", "pull", "clone", "remote" -> Triple("git", if (op == "push") RiskLevel.HIGH else RiskLevel.MEDIUM, "$op ${p.slug} ${arg.trim().take(120)}")
+            "push", "pull", "clone", "remote" -> Triple("git", if (op == "push") RiskLevel.HIGH else RiskLevel.MEDIUM, "$op ${p.slug} ${arg.trim()}")
             "delete" -> Triple("project.delete", RiskLevel.HIGH, p.termuxPath)
             "importzip" -> Triple("workspace.import", RiskLevel.MEDIUM, "import into ${p.termuxPath}")
             else -> Triple("project.read", RiskLevel.LOW, "$op ${p.slug}")
         }
         val app = if (agentSelected) AppId.OPENCODE else AppId.CHAT
-        requestPermission(PermissionRequest(app = app, projectId = p.id, category = category, tool = op, target = target, risk = risk),
-            "${op}: ${redact(arg.substringBefore('\n')).take(120)}") { operate(p, op, arg) }
+        val req = PermissionRequest(app = app, projectId = p.id, category = category, tool = op, target = target, risk = risk,
+            cwd = p.termuxPath)
+        val label = if (op == "run") "Shell command in ${p.termuxPath}:\n$arg" else "$op: ${redact(arg.substringBefore('\n'))}"
+        requestPermission(req, label) { operate(p, op, arg) }
     }
 
     /** Runs one operation from project.sh in Termux as a recorded job. */

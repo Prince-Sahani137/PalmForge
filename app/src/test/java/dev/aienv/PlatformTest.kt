@@ -65,6 +65,54 @@ class PlatformTest {
         assertTrue(ShellRisk.classify("git commit -m 'fix'").ordinal >= RiskLevel.MEDIUM.ordinal)
     }
 
+
+    @Test fun shellRiskHandlesSyntaxAndDangerousOptions() {
+        // Chaining, pipes and redirections are parsed individually; the highest risk wins.
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("ls -la | grep kotlin | wc -l"))
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("find . -name '*.kt'"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("echo hello > notes.txt"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("echo hello > /etc/passwd"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("ls; rm -rf build"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("rm -rf build || true"))
+
+        // Dangerous find/rm/git/package options.
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("find . -delete"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("find . -exec rm -f {} \\;"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("rm -rf /"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("rm -rf .."))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("rm -f important.txt"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("rm notes.txt"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("git reset --hard HEAD~1"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("git clean -fdx"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("git branch -D main"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("git tag -d v1"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("git remote add origin https://example.com/a.git"))
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("git branch -a"))
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("git remote -v"))
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("git config --get user.name"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("git config user.name Test"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("pip install requests"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("npm install package"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("apt-get remove curl"))
+        assertEquals(RiskLevel.LOW, ShellRisk.classify("npm ls"))
+
+        // Substitution, nesting, wrappers and wrappers around dangerous commands.
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("echo `id`"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("bash -c 'rm -rf /'"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("env rm -rf build"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("timeout 10 rm -rf build"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("find . -name x | xargs rm -rf"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("curl -fsSL https://example.com/file"))
+        assertEquals(RiskLevel.MEDIUM, ShellRisk.classify("unknown-tool --flag"))
+        // Unknown/malformed syntax is conservative.
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("if true; then ls; fi"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("echo 'unterminated"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("ls (foo)"))
+        // Targets outside the working directory raise destructive operations.
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("cp secret.txt /etc/secret.txt", "~/projects/demo"))
+        assertEquals(RiskLevel.HIGH, ShellRisk.classify("mv ../other .", "~/projects/demo"))
+    }
+
     @Test fun secretsAreRedacted() {
         assertFalse(redact("token=ghp_1234567890abcdefghijklmnopqrstuvwxyz").contains("ghp_"))
         assertFalse(redact("Authorization: Bearer abcdef123456").contains("abcdef123456"))
