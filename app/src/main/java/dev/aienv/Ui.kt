@@ -566,6 +566,13 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
         if (Agent.ready) TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop") }
     }
     Suggestions(vm, draft, ::setDraft, run)
+    selectContinueTarget(vm.chats, vm.projects, vm.projectId)?.let { target ->
+        if (shouldShowContinue(target, vm.messages.isNotEmpty(), vm.busy || vm.partial.isNotEmpty(), draft)) {
+            ContinueRow(target, enabled = !vm.busy && !vm.starting && !vm.working) {
+                vm.openChat(target.conversation.id)
+            }
+        }
+    }
 
     fun submit() {
         val command = parseCommand(draft)
@@ -600,6 +607,41 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
                 Symbol(if (vm.busy) R.drawable.ic_stop else R.drawable.ic_send, if (vm.busy) "Stop generation" else "Send message")
             }
         }
+    }
+}
+
+@Composable
+private fun ContinueRow(target: ContinueTarget, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val contentColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.45f)
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(CardShape)
+            .background(colors.surfaceContainerLow).border(outline(), CardShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Symbol(if (target.projectName.isNotEmpty()) R.drawable.ic_folder else R.drawable.ic_chat, null, 18,
+            if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.45f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Continue", color = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                    style = MaterialTheme.typography.labelSmall)
+                if (target.projectName.isNotEmpty()) {
+                    Text("· ${target.projectName}", Modifier.weight(1f),
+                        color = if (enabled) colors.primary else colors.primary.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else Spacer(Modifier.weight(1f))
+                val time = continueTimeLabel(target.conversation.updated)
+                if (time.isNotEmpty()) Text(time, color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            Text(target.conversation.title.ifBlank { "Untitled chat" }, color = contentColor,
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Symbol(R.drawable.ic_chevron, null, 16,
+            if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.45f))
     }
 }
 
