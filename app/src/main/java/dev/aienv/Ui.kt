@@ -99,7 +99,7 @@ fun App(vm: ChatModel = viewModel()) {
     BackHandler(page.isNotEmpty()) { page = "" }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     ModalNavigationDrawer(drawerState = drawer, drawerContent = {
-        ModalDrawerSheet(Modifier.width(308.dp), drawerContainerColor = colors.surfaceContainerLow) {
+        ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = colors.surfaceContainerLow) {
             Drawer(vm, { id -> vm.openChat(id); go("") }, ::go)
         }
     }) {
@@ -125,7 +125,7 @@ fun App(vm: ChatModel = viewModel()) {
                 } else Spacer(Modifier.width(48.dp))
             }
             if (page.isEmpty() && vm.messages.isNotEmpty()) HorizontalDivider(color = colors.outlineVariant)
-            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
                 if (vm.notice.isNotEmpty()) Text(vm.notice, Modifier.padding(top = 8.dp).fillMaxWidth().clip(CardShape)
                     .background(colors.surfaceContainer).heightIn(max = 120.dp).verticalScroll(rememberScrollState()).padding(12.dp),
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -198,14 +198,17 @@ fun App(vm: ChatModel = viewModel()) {
                     }
                     if (vm.pendingApprovals.size > 1) Text("${vm.pendingApprovals.size - 1} more request(s) waiting.",
                         color = colors.onSurfaceVariant, fontSize = 11.sp)
-                    Text("Always allow covers only this exact action in this scope.",
-                        color = colors.onSurfaceVariant, fontSize = 11.sp)
+                    Text(
+                        if (canRememberApproval(req)) "Always allow covers only this exact action in this scope."
+                        else "This action always needs approval and cannot be remembered.",
+                        color = colors.onSurfaceVariant, fontSize = 11.sp,
+                    )
                 }
             },
             confirmButton = { Button({ vm.approvePending(false, p.id) }) { Text("Allow once") } },
             dismissButton = {
                 Row {
-                    TextButton({ vm.approvePending(true, p.id) }) { Text("Always allow") }
+                    if (canRememberApproval(req)) TextButton({ vm.approvePending(true, p.id) }) { Text("Always allow") }
                     TextButton({ vm.denyPending(p.id) }) { Text("Deny") }
                 }
             },
@@ -258,8 +261,9 @@ private fun Drawer(vm: ChatModel, open: (String?) -> Unit, go: (String) -> Unit)
     val shown = vm.chats.filter { it.archived == archived && it.title.contains(search.trim(), true) }
     Column(Modifier.fillMaxHeight()) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth().clip(CircleShape).background(colors.surfaceContainer).border(outline(), CircleShape)
-                .padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainer)
+                .border(outline(), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Symbol(R.drawable.ic_search, null, 18, colors.onSurfaceVariant)
                 BasicTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
@@ -313,10 +317,11 @@ private fun Drawer(vm: ChatModel, open: (String?) -> Unit, go: (String) -> Unit)
 @Composable
 private fun DrawerRow(icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().clip(CardShape).clickable(enabled = enabled, onClick = onClick).padding(12.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 40.dp)
+        .clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, onClick = onClick),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Symbol(icon, null, 20, c.onSurfaceVariant)
-        Text(label, style = MaterialTheme.typography.labelLarge, color = if (enabled) c.onSurface else c.onSurfaceVariant)
+        Symbol(icon, null, 18, c.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = if (enabled) c.onSurface else c.onSurfaceVariant)
     }
 }
 
@@ -411,7 +416,7 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
             Pill("Providers", icon = R.drawable.ic_settings, onClick = providers)
         }
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search models") },
-            singleLine = true, shape = CircleShape)
+            singleLine = true, shape = RoundedCornerShape(10.dp))
         Row(Modifier, Arrangement.spacedBy(8.dp)) {
             Pill("All", !freeOnly) { freeOnly = false }
             Pill("Free only", freeOnly) { freeOnly = true }
@@ -541,8 +546,8 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
     if (vm.messages.isEmpty() && vm.partial.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             Image(painterResource(R.drawable.logo), "PalmForge", Modifier.size(56.dp))
-            Text("What can I help with?", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Text("Chat naturally, or let OpenCode Agent inspect projects, edit files, and run commands.",
+            Text("PalmForge", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            Text("Chat with your projects, or let OpenCode Agent edit files and run commands.",
                 Modifier.widthIn(max = 280.dp), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -559,7 +564,7 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
     }
     if (vm.agentSelected) Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val status = vm.agentStatus()
-        Box(Modifier.size(8.dp).background(if (status == "Ready") colors.primary else colors.outline, CircleShape))
+        Box(Modifier.size(8.dp).background(if (status == "Ready") colors.tertiary else colors.outline, CircleShape))
         Text("OpenCode Agent · $status", Modifier.weight(1f).padding(start = 8.dp),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         TextButton({ vm.connectAgent() }, enabled = !vm.busy && !vm.starting) { Text(if (Agent.ready) "Restart" else "Start") }
@@ -582,8 +587,8 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
         else if (command.first in LISTS && command.second.isEmpty()) setDraft("${command.first} ")
         else { setDraft(""); run(command.first, command.second) }
     }
-    val box = RoundedCornerShape(24.dp)
-    Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(box).background(colors.surfaceContainer)
+    val box = RoundedCornerShape(16.dp)
+    Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(box).background(colors.surfaceContainerLow)
         .border(outline(), box).padding(8.dp), Arrangement.spacedBy(4.dp)) {
         BasicTextField(field, { field = it }, Modifier.fillMaxWidth().padding(8.dp), maxLines = 5,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
@@ -675,8 +680,8 @@ fun Bubble(m: Message) {
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         SelectionContainer {
-            if (mine) Text(m.text, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp))
-                .background(colors.surfaceContainer).padding(16.dp, 12.dp))
+            if (mine) Text(m.text, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceContainerHigh).padding(16.dp, 12.dp))
             else Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 val clipboard = LocalClipboardManager.current
                 Text(m.model, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)

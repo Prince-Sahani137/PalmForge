@@ -108,7 +108,7 @@ class ContinueTest {
         assertTrue(ui.contains("vm.send(draft)"))
         assertTrue(ui.contains("vm.openChat(target.conversation.id)"))
         val call = ui.indexOf("ContinueRow(target, enabled =")
-        val composer = ui.indexOf("val box = RoundedCornerShape(24.dp)")
+        val composer = ui.indexOf("val box = RoundedCornerShape(")
         assertTrue("Continue row call missing", call > 0)
         assertTrue("Continue row must sit directly above the existing composer", call < composer)
     }

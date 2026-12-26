@@ -92,11 +92,13 @@ class PermissionEngine(private val store: Store) {
     fun decide(req: PermissionRequest, now: Long = System.currentTimeMillis()): PermissionDecision =
         PermissionRules.evaluate(req, store.policies(), now)
 
-    /** Remembers an approval. [expires] is epoch millis, 0 for no expiry. */
-    fun allow(req: PermissionRequest, expires: Long = 0): Long =
-        store.addPolicy(PermissionPolicy(
+    /** Remembers an approval. [expires] is epoch millis, 0 for no expiry. Restore/delete are never remembered. */
+    fun allow(req: PermissionRequest, expires: Long = 0): Long {
+        if (!canRememberApproval(req)) return 0
+        return store.addPolicy(PermissionPolicy(
             app = req.app, projectId = req.projectId, integration = req.integration, tool = req.tool,
             category = req.category, target = req.target, risk = req.risk.name, decision = "allow", expires = expires))
+    }
 
     fun deny(req: PermissionRequest, expires: Long = 0): Long =
         store.addPolicy(PermissionPolicy(

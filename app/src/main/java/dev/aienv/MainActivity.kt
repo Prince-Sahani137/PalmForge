@@ -45,6 +45,19 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** The latest project operation, and whether one is still running. */
     var result by mutableStateOf<OpResult?>(null); private set
     var working by mutableStateOf(false); private set
+    // Time Machine state. Snapshots live in Termux; only IDs and small metadata are kept here.
+    var snapshots by mutableStateOf<List<ProjectSnapshot>>(emptyList()); private set
+    var snapshotsProjectId by mutableStateOf(""); private set
+    var snapshotsLoading by mutableStateOf(false); private set
+    var snapshotsError by mutableStateOf(""); private set
+    var snapshotBusy by mutableStateOf(false); private set
+    var snapshotMessage by mutableStateOf(""); private set
+    var snapshotMessageIsError by mutableStateOf(false); private set
+    var snapshotComparison by mutableStateOf<SnapshotComparison?>(null); private set
+    var snapshotFilePreview by mutableStateOf<SnapshotFilePreviewState?>(null); private set
+    var snapshotUndo by mutableStateOf<SnapshotUndo?>(null); private set
+    private var snapshotLoadJob: Job? = null
+    private var snapshotPreviewJob: Job? = null
     private var serverFolder = ""
     var messages by mutableStateOf(store.all()); private set
     var partial by mutableStateOf(""); private set
@@ -201,8 +214,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             refreshPending()
             return
         }
-        permissions.record(entry.request, if (always) "allowed_always" else "allowed_once")
-        if (always) { permissions.allow(entry.request); refreshPolicies() }
+        val remember = always && canRememberApproval(entry.request)
+        permissions.record(entry.request, if (remember) "allowed_always" else "allowed_once")
+        if (remember) { permissions.allow(entry.request); refreshPolicies() }
         refreshPending()
         if (action.waiter != null) action.waiter.complete(true) else action.run?.invoke()
     }
@@ -453,6 +467,13 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             tool = "delete", target = p.termuxPath, risk = RiskLevel.HIGH), "Delete ${p.name} (${p.termuxPath})") {
             operate(p, "delete", "") {
                 store.removeProject(p.id); store.deleteWorkspace(p.id); projects = store.projects(); chats = store.chats()
+                if (snapshotsProjectId == p.id) {
+                    snapshotLoadJob?.cancel()
+                    closeSnapshotFilePreview()
+                    snapshots = emptyList(); snapshotsProjectId = ""; snapshotsError = ""
+                    snapshotComparison = null; snapshotMessage = ""; snapshotMessageIsError = false
+                    if (snapshotUndo?.projectId == p.id) snapshotUndo = null
+                }
                 if (projectId == p.id) openChat(null)
                 done()
             }
@@ -532,6 +553,232 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             workspace = store.workspace(p.id),
             termuxAvailable = termuxAvailable,
         )
+    }
+
+    // ---- Project Time Machine: on-device snapshots in Termux (~/.palmforge/snapshots/<slug>) ----
+
+    private fun termuxFailure(e: Throwable?): String = when {
+        e is SecurityException -> "Termux command permission is missing or Termux is unavailable."
+        e != null -> redact(e.message ?: "Termux did not answer.")
+        else -> "Termux did not answer. Check that allow-external-apps is enabled."
+    }
+
+    /** Fetches the snapshot list for [p] and applies it only if that project is still selected. */
+    private suspend fun fetchSnapshotList(p: Project) {
+        val r = withContext(Dispatchers.IO) { runCatching { Termux.project(getApplication(), "tm-list", p.slug, "") } }
+        if (snapshotsProjectId != p.id) return
+        val out = r.getOrNull()
+        if (out != null && out.ok) {
+            snapshots = parseSnapshotList(out.text)
+            snapshotsError = ""
+        } else {
+            snapshots = emptyList()
+            snapshotsError = out?.text?.takeIf { it.isNotBlank() } ?: termuxFailure(r.exceptionOrNull())
+        }
+    }
+
+    fun closeSnapshotFilePreview() {
+        snapshotPreviewJob?.cancel()
+        snapshotPreviewJob = null
+        snapshotFilePreview = null
+    }
+
+    fun loadSnapshots(p: Project) {
+        if (snapshotBusy) return
+        snapshotLoadJob?.cancel()
+        closeSnapshotFilePreview()
+        if (snapshotsProjectId != p.id) {
+            snapshots = emptyList(); snapshotComparison = null
+            snapshotMessage = ""; snapshotMessageIsError = false
+            snapshotsError = ""
+        }
+        snapshotsProjectId = p.id
+        snapshotsLoading = true
+        val projectIdAtStart = p.id
+        snapshotLoadJob = viewModelScope.launch {
+            try { fetchSnapshotList(p) } finally {
+                if (snapshotsProjectId == projectIdAtStart) snapshotsLoading = false
+            }
+        }
+    }
+
+    private fun runSnapshotAction(p: Project, op: String, arg: String, progress: String) {
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."
+            snapshotMessageIsError = true
+            return
+        }
+        snapshotBusy = true
+        snapshotMessage = progress
+        snapshotMessageIsError = false
+        snapshotComparison = null
+        closeSnapshotFilePreview()
+        val projectIdAtStart = p.id
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { Termux.project(getApplication(), op, p.slug, arg) } }
+            val out = r.getOrNull()
+            var message: String
+            var isError = false
+            if (out == null) {
+                message = termuxFailure(r.exceptionOrNull()); isError = true
+            } else if (!out.ok) {
+                message = out.text.takeIf { it.isNotBlank() } ?: "Operation failed."; isError = true
+            } else when (op) {
+                "tm-create" -> {
+                    val id = parseSnapshotCreateOutput(out.text)
+                    if (id != null) {
+                        store.audit(p.id, "snapshot.create", id)
+                        message = "Snapshot created: $id"
+                    } else {
+                        message = "Snapshot creation did not confirm a valid snapshot."; isError = true
+                    }
+                }
+                "tm-delete" -> {
+                    val id = parseSnapshotDeleteOutput(out.text)
+                    if (id != null) {
+                        store.audit(p.id, "snapshot.delete", id)
+                        if (snapshotUndo?.projectId == p.id && snapshotUndo?.safetyId == id) snapshotUndo = null
+                        message = "Snapshot deleted: $id"
+                    } else {
+                        message = "Snapshot deletion did not confirm a valid snapshot."; isError = true
+                    }
+                }
+                "tm-restore" -> {
+                    val ids = parseSnapshotRestoreOutput(out.text)
+                    if (ids != null) {
+                        store.audit(p.id, "snapshot.restore", "${ids.first} safety ${ids.second}")
+                        val title = snapshots.firstOrNull { it.id == ids.first }?.let { snapshotTitle(it) } ?: ids.first
+                        snapshotUndo = SnapshotUndo(p.id, ids.first, ids.second, title)
+                        message = "Restored \"$title\". Safety checkpoint created: ${ids.second}."
+                    } else {
+                        message = "Restore did not confirm a valid restored snapshot."; isError = true
+                    }
+                }
+                else -> message = out.text
+            }
+            if (snapshotsProjectId == projectIdAtStart) {
+                snapshotMessage = message
+                snapshotMessageIsError = isError
+                snapshotsLoading = true
+                try { fetchSnapshotList(p) } finally { snapshotsLoading = false }
+            } else if (isError) {
+                notice = message
+            }
+            snapshotBusy = false
+        }
+    }
+
+    fun createSnapshot(p: Project, description: String) {
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."; snapshotMessageIsError = true; return
+        }
+        val desc = sanitizeSnapshotDescription(description)
+        val req = snapshotCreateRequest(if (agentSelected) AppId.OPENCODE else AppId.CHAT, p)
+        val note = if (desc.isEmpty()) "" else "\nDescription: $desc"
+        val label = "Create a local snapshot of ${p.name} (${p.termuxPath})?$note\n" +
+            "Stored on this device only. .git and generated folders are excluded."
+        requestPermission(req, label) { runSnapshotAction(p, "tm-create", desc, "Creating snapshot…") }
+    }
+
+    fun compareSnapshots(p: Project, first: ProjectSnapshot, second: ProjectSnapshot) {
+        if (!validSnapshotId(first.id) || !validSnapshotId(second.id) || first.id == second.id) {
+            snapshotMessage = "Choose two different valid snapshots to compare."; snapshotMessageIsError = true; return
+        }
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."; snapshotMessageIsError = true; return
+        }
+        snapshotBusy = true
+        snapshotComparison = null
+        closeSnapshotFilePreview()
+        snapshotMessage = "Comparing snapshots…"
+        snapshotMessageIsError = false
+        val projectIdAtStart = p.id
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { Termux.project(getApplication(), "tm-compare", p.slug, "${first.id} ${second.id}") } }
+            val out = r.getOrNull()
+            snapshotBusy = false
+            if (snapshotsProjectId != projectIdAtStart) return@launch
+            if (out != null && out.ok) {
+                snapshotComparison = SnapshotComparison(first, second, parseSnapshotDiff(out.text))
+                snapshotMessage = "Compared ${first.id} with ${second.id}."
+                snapshotMessageIsError = false
+            } else {
+                snapshotMessage = out?.text?.takeIf { it.isNotBlank() } ?: termuxFailure(r.exceptionOrNull())
+                snapshotMessageIsError = true
+            }
+        }
+    }
+
+    fun openSnapshotFilePreview(p: Project, first: ProjectSnapshot, second: ProjectSnapshot, path: String) {
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."
+            snapshotMessageIsError = true
+            return
+        }
+        if (!validSnapshotId(first.id) || !validSnapshotId(second.id) || first.id == second.id || !validSnapshotPreviewPath(path)) {
+            snapshotMessage = "Choose a valid changed file from the current comparison."
+            snapshotMessageIsError = true
+            return
+        }
+        val comparison = snapshotComparison
+        if (comparison == null || comparison.first.id != first.id || comparison.second.id != second.id ||
+            (path !in comparison.diff.added && path !in comparison.diff.modified && path !in comparison.diff.removed)) {
+            snapshotMessage = "Choose a file from the current comparison."
+            snapshotMessageIsError = true
+            return
+        }
+        snapshotPreviewJob?.cancel()
+        val state = SnapshotFilePreviewState(first, second, path, loading = true)
+        snapshotFilePreview = state
+        val projectIdAtStart = p.id
+        snapshotPreviewJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { Termux.project(getApplication(), "tm-preview", p.slug, "${first.id} ${second.id} $path") }
+            }
+            if (snapshotsProjectId != projectIdAtStart) return@launch
+            val current = snapshotFilePreview
+            if (current == null || current.path != path || current.first.id != first.id || current.second.id != second.id) {
+                return@launch
+            }
+            val out = r.getOrNull()
+            snapshotFilePreview = if (out != null && out.ok) {
+                val parsed = parseSnapshotFilePreview(out.text, path)
+                if (parsed != null) current.copy(loading = false, preview = parsed)
+                else current.copy(loading = false, error = "Could not read the file preview. The snapshot data may be malformed.")
+            } else {
+                current.copy(loading = false, error = out?.text?.takeIf { it.isNotBlank() } ?: termuxFailure(r.exceptionOrNull()))
+            }
+        }
+    }
+
+    fun deleteSnapshot(p: Project, snapshot: ProjectSnapshot) {
+        if (!validSnapshotId(snapshot.id)) {
+            snapshotMessage = "Invalid snapshot identifier."; snapshotMessageIsError = true; return
+        }
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."; snapshotMessageIsError = true; return
+        }
+        val req = snapshotDeleteRequest(if (agentSelected) AppId.OPENCODE else AppId.CHAT, p, snapshot.id)
+        val label = "Delete snapshot \"${snapshot.name}\" (${snapshot.id})?\n" +
+            "This permanently removes it from local snapshot storage. The project files are not changed."
+        requestPermission(req, label) { runSnapshotAction(p, "tm-delete", snapshot.id, "Deleting snapshot…") }
+    }
+
+    fun restoreSnapshot(p: Project, snapshot: ProjectSnapshot) {
+        if (!validSnapshotId(snapshot.id)) {
+            snapshotMessage = "Invalid snapshot identifier."; snapshotMessageIsError = true; return
+        }
+        if (working || snapshotBusy) {
+            snapshotMessage = "Wait for the current operation to finish."; snapshotMessageIsError = true; return
+        }
+        val req = snapshotRestoreRequest(if (agentSelected) AppId.OPENCODE else AppId.CHAT, p, snapshot.id)
+        val whenText = snapshotTimeLabel(snapshot.created)
+        val label = "Restore snapshot \"${snapshot.name}\" (${snapshot.id})" +
+            (if (whenText.isEmpty()) "" else " from $whenText") +
+            " with ${snapshot.fileCount} file(s) into ${p.termuxPath}?\n" +
+            "The snapshot is validated first. Then a safety checkpoint is created before current files are replaced; restore aborts if either fails. " +
+            ".git and excluded generated folders are kept. Snapshot files are never executed."
+        requestPermission(req, label) { runSnapshotAction(p, "tm-restore", snapshot.id, "Restoring snapshot…") }
     }
 
     fun showJobs() {

@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -22,87 +21,126 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// Graphite ramp with quiet off-white chrome. Teal is a single accent, not a surface tint.
 private val Dark = darkColorScheme(
-    primary = Color(0xFF6BD8CB), onPrimary = Color(0xFF003732),
-    primaryContainer = Color(0xFF133A36), onPrimaryContainer = Color(0xFF9BF0E5),
-    secondaryContainer = Color(0xFF263331), onSecondaryContainer = Color(0xFFC2EBE3),
-    background = Color(0xFF171717), onBackground = Color(0xFFECECEC),
-    surface = Color(0xFF171717), onSurface = Color(0xFFECECEC), onSurfaceVariant = Color(0xFFA1A1AA),
-    surfaceContainerLowest = Color(0xFF111111), surfaceContainerLow = Color(0xFF1E1E1E),
-    surfaceContainer = Color(0xFF262626), surfaceContainerHigh = Color(0xFF2F2F2F),
-    surfaceContainerHighest = Color(0xFF3A3A3A), surfaceVariant = Color(0xFF2F2F2F),
-    outline = Color(0xFF7F7F87), outlineVariant = Color(0xFF2F2F2F), error = Color(0xFFFFB4AB),
+    primary = Color(0xFFEDEDED), onPrimary = Color(0xFF141415),
+    primaryContainer = Color(0xFF232325), onPrimaryContainer = Color(0xFFEDEDED),
+    secondary = Color(0xFFA1A1A6), onSecondary = Color(0xFF141415),
+    secondaryContainer = Color(0xFF232325), onSecondaryContainer = Color(0xFFEDEDED),
+    tertiary = Color(0xFF63CFC2), onTertiary = Color(0xFF062B27),
+    tertiaryContainer = Color(0xFF123B37), onTertiaryContainer = Color(0xFF9BF0E5),
+    background = Color(0xFF141415), onBackground = Color(0xFFEDEDED),
+    surface = Color(0xFF141415), onSurface = Color(0xFFEDEDED), onSurfaceVariant = Color(0xFFA1A1A6),
+    surfaceContainerLowest = Color(0xFF0F0F10), surfaceContainerLow = Color(0xFF19191B),
+    surfaceContainer = Color(0xFF1F1F21), surfaceContainerHigh = Color(0xFF232325),
+    surfaceContainerHighest = Color(0xFF2B2B2E), surfaceVariant = Color(0xFF232325),
+    outline = Color(0xFF6E6E76), outlineVariant = Color(0xFF2B2B2E),
+    error = Color(0xFFEC6A70), onError = Color(0xFF1F0607),
+    errorContainer = Color(0xFF3A1C1E), onErrorContainer = Color(0xFFFFB4AB),
 )
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF00685F), onPrimary = Color.White,
-    primaryContainer = Color(0xFFD2F2ED), onPrimaryContainer = Color(0xFF003732),
-    secondaryContainer = Color(0xFFE3ECEA), onSecondaryContainer = Color(0xFF1F3330),
-    background = Color.White, onBackground = Color(0xFF171717),
-    surface = Color.White, onSurface = Color(0xFF171717), onSurfaceVariant = Color(0xFF52525B),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F7F8),
-    surfaceContainer = Color(0xFFF0F0F2), surfaceContainerHigh = Color(0xFFE6E6E9),
-    surfaceContainerHighest = Color(0xFFDCDCE0), surfaceVariant = Color(0xFFE6E6E9),
-    outline = Color(0xFF71717A), outlineVariant = Color(0xFFE4E4E7), error = Color(0xFFBA1A1A),
+    primary = Color(0xFF171717), onPrimary = Color.White,
+    primaryContainer = Color(0xFFF4F4F5), onPrimaryContainer = Color(0xFF171717),
+    secondary = Color(0xFF525252), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFF4F4F5), onSecondaryContainer = Color(0xFF171717),
+    tertiary = Color(0xFF00685F), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFD2F2ED), onTertiaryContainer = Color(0xFF003732),
+    background = Color(0xFFFAFAFA), onBackground = Color(0xFF171717),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF171717), onSurfaceVariant = Color(0xFF525252),
+    surfaceContainerLowest = Color(0xFFFAFAFA), surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFF4F4F5), surfaceContainerHigh = Color(0xFFECECEE),
+    surfaceContainerHighest = Color(0xFFE4E4E7), surfaceVariant = Color(0xFFF4F4F5),
+    outline = Color(0xFF6B6B70), outlineVariant = Color(0xFFE4E4E7),
+    error = Color(0xFFDC2626), onError = Color.White,
+    errorContainer = Color(0xFFFDEDEC), onErrorContainer = Color(0xFF7F1D1D),
 )
 
 val Sans = FontFamily(
     Font(R.font.instrument_sans_regular, FontWeight.Normal),
+    Font(R.font.instrument_sans_medium, FontWeight.Medium),
     Font(R.font.instrument_sans_bold, FontWeight.Bold),
 )
 
 private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
     TextStyle(fontFamily = Sans, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
 
+// Hierarchy comes from size and color. Weight stays at 400 and 500, with bold only as a fallback.
 private val Type = Typography(
-    headlineMedium = style(28, 36), headlineSmall = style(24, 32),
-    titleLarge = style(20, 28, FontWeight.SemiBold), titleMedium = style(16, 24, FontWeight.SemiBold),
-    titleSmall = style(14, 20, FontWeight.SemiBold),
-    bodyLarge = style(15, 22), bodyMedium = style(14, 20), bodySmall = style(13, 18),
-    labelLarge = style(14, 20, FontWeight.Medium), labelMedium = style(12, 16), labelSmall = style(12, 14),
+    headlineMedium = style(28, 34),
+    headlineSmall = style(24, 30),
+    titleLarge = style(24, 30),
+    titleMedium = style(16, 22, FontWeight.Medium),
+    titleSmall = style(14, 20, FontWeight.Medium),
+    bodyLarge = style(15, 22),
+    bodyMedium = style(14, 20),
+    bodySmall = style(13, 18),
+    labelLarge = style(14, 20, FontWeight.Medium),
+    labelMedium = style(12, 16, FontWeight.Medium),
+    labelSmall = style(12, 16),
+)
+
+private val Shapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(12.dp),
 )
 
 @Composable
 fun PalmForgeTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, typography = Type, content = content)
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        typography = Type,
+        shapes = Shapes,
+        content = content,
+    )
 
-@Composable fun successColor() = if (isSystemInDarkTheme()) Color(0xFF339156) else Color(0xFF15803D)
-@Composable fun warningColor() = if (isSystemInDarkTheme()) Color(0xFFBE6A29) else Color(0xFFB45309)
+@Composable fun successColor() = if (isSystemInDarkTheme()) Color(0xFF5FC690) else Color(0xFF15803D)
+@Composable fun warningColor() = if (isSystemInDarkTheme()) Color(0xFFD9A441) else Color(0xFFB45309)
+
+/** The one accent: teal, used for signal marks, never for surfaces or body text. */
+@Composable fun accentColor() = MaterialTheme.colorScheme.tertiary
 
 val CardShape = RoundedCornerShape(12.dp)
+private val ControlShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun outline() = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
-/** A bordered block, used for cards throughout the app. */
+/** A flat card: raised by one surface step and a hairline, never by a shadow. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier.fillMaxWidth().clip(CardShape).background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(outline(), CardShape).padding(12.dp),
-        Arrangement.spacedBy(8.dp), content = content,
+            .border(outline(), CardShape).padding(16.dp),
+        Arrangement.spacedBy(12.dp), content = content,
     )
 }
 
 @Composable
-fun Symbol(id: Int, label: String?, size: Int = 20, tint: Color = LocalContentColor.current) =
+fun Symbol(id: Int, label: String?, size: Int = 18, tint: Color = LocalContentColor.current) =
     Icon(painterResource(id), label, Modifier.size(size.dp), tint)
 
 @Composable
-fun IconAction(id: Int, label: String, enabled: Boolean = true, tint: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+fun IconAction(id: Int, label: String, enabled: Boolean = true, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, onClick: () -> Unit) {
     IconButton(onClick, enabled = enabled) { Symbol(id, label, tint = if (enabled) tint else tint.copy(alpha = 0.4f)) }
 }
 
+/** Quiet secondary control. Selection is a small surface step with an accent hairline. */
 @Composable
 fun Pill(text: String, selected: Boolean = false, icon: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    val content = if (selected) c.onPrimaryContainer else c.onSurfaceVariant
+    val content = if (enabled) c.onSurface else c.onSurface.copy(alpha = 0.4f)
+    val shape = ControlShape
     Row(
-        Modifier.clip(CircleShape).background(if (selected) c.primaryContainer else c.surfaceContainerHigh)
+        Modifier.clip(shape).background(if (selected) c.surfaceContainerHighest else c.surfaceContainerHigh)
+            .border(BorderStroke(1.dp, if (selected) c.tertiary.copy(alpha = 0.55f) else c.outlineVariant), shape)
             .clickable(enabled = enabled, onClick = onClick).heightIn(min = 36.dp).padding(horizontal = 12.dp),
-        Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
-        icon?.let { Symbol(it, null, 14, content) }
+        icon?.let { Symbol(it, null, 16, if (selected) c.tertiary else c.onSurfaceVariant) }
         Text(text, color = content, style = MaterialTheme.typography.labelMedium)
     }
 }

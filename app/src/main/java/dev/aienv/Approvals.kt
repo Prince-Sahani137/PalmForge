@@ -22,6 +22,11 @@ fun PermissionRequest.bindingKey(): String = listOf(
     app, projectId, integration, tool, category, target, risk.name, cwd,
 ).joinToString("\u0000")
 
+/** Restore and delete always need a one-time approval and can never be saved as "Always allow". */
+private val NEVER_REMEMBER_CATEGORIES = setOf("project.restore", "project.snapshot.delete")
+
+fun canRememberApproval(req: PermissionRequest): Boolean = req.category !in NEVER_REMEMBER_CATEGORIES
+
 /** Human-readable explanation shown in the approval dialog; never truncates the operation itself. */
 fun PermissionRequest.riskExplanation(): String = when (category) {
     "shell" -> "Runs a shell command in ${cwd.ifEmpty { "the project folder" }} through Termux. " +
@@ -33,6 +38,9 @@ fun PermissionRequest.riskExplanation(): String = when (category) {
     "file.write" -> "Writes or deletes ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { target }} inside the project."
     "git" -> "Runs the Git operation '${tool}' for this project, using the saved token only through a helper program, never argv."
     "project.delete" -> "Deletes the project folder ${target} in Termux."
+    "project.snapshot" -> "Creates a local Time Machine snapshot of ${target}. It stays on this device and excludes .git and generated folders."
+    "project.restore" -> "Restores ${target.lineSequence().firstOrNull().orEmpty()} from a local snapshot. The snapshot is validated first, then a safety checkpoint is created before current files are replaced; snapshot files are never executed."
+    "project.snapshot.delete" -> "Deletes a local Time Machine snapshot for ${target.lineSequence().firstOrNull().orEmpty()}. This cannot be undone."
     "device.apk.install" -> "Opens Android's APK installer for ${target}. The system installer will still ask you to confirm."
     "device.app.launch" -> "Launches the installed app ${target}."
     "opencode.tool" -> "OpenCode asks to run '${tool}'. Review the complete command and affected resources."
