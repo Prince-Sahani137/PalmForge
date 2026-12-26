@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +97,7 @@ fun App(vm: ChatModel = viewModel()) {
     val title = vm.chats.firstOrNull { vm.messages.isNotEmpty() && it.id == vm.currentChat }?.title
         ?: vm.messages.firstOrNull()?.text?.take(60) // a new chat is not in the list yet
     val colors = MaterialTheme.colorScheme
+    val stateHolder = rememberSaveableStateHolder()
     val editorProject = vm.projects.firstOrNull { it.id == vm.editorProjectId } ?: vm.project
     BackHandler(page.isNotEmpty() && !vm.editorOpen) { page = "" }
     BackHandler(drawer.isOpen && !vm.editorOpen) { scope.launch { drawer.close() } }
@@ -105,6 +107,7 @@ fun App(vm: ChatModel = viewModel()) {
         }
     }) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            stateHolder.SaveableStateProvider(if (vm.editorOpen && editorProject != null) "editor" else "main") {
             if (vm.editorOpen && editorProject != null) {
                 EditorScreen(vm, editorProject)
             } else {
@@ -143,6 +146,7 @@ fun App(vm: ChatModel = viewModel()) {
                     "Device mode" -> DeviceScreen(vm)
                     else -> Chat(vm, ::run)
                 }
+            }
             }
             }
         }

@@ -37,6 +37,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private data class ApprovalAction(
         val request: PermissionRequest, val label: String,
         val run: (() -> Unit)? = null, val waiter: CompletableDeferred<Boolean>? = null,
+        val onDeny: (() -> Unit)? = null,
     )
     private val approvalActions = java.util.concurrent.ConcurrentHashMap<String, ApprovalAction>()
     var pendingApprovals by mutableStateOf<List<PendingApproval>>(emptyList()); private set
@@ -168,16 +169,25 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private fun sessionKey(req: PermissionRequest): String = "${req.app}:${store.chat}:${req.projectId}"
 
     private fun refreshPending() {
-        for (e in approvals.expireDue()) dropApprovalAction(e.id)?.waiter?.complete(false)
+        for (e in approvals.expireDue()) failApproval(e.id)
         pendingApprovals = approvals.list()
     }
 
     private fun dropApprovalAction(id: String): ApprovalAction? = approvalActions.remove(id)
 
+    /** Drops a queued action without running it and notifies its owner (for editor status messages). */
+    private fun failApproval(id: String) {
+        dropApprovalAction(id)?.let { action ->
+            action.waiter?.complete(false)
+            action.onDeny?.invoke()
+        }
+    }
+
     private fun enqueueApproval(req: PermissionRequest, label: String, action: ApprovalAction): PendingApproval? {
         val entry = approvals.add(req, label, sessionKey(req))
         if (entry == null) {
             notice = "Too many approvals are waiting. Finish or cancel one first."
+            action.onDeny?.invoke()
             return null
         }
         approvalActions[entry.id] = action
@@ -188,16 +198,21 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Drops due approvals; called by the UI timer so waiters are rejected without user action. */
     fun expireApprovals() {
         val expired = approvals.expireDue()
-        expired.forEach { dropApprovalAction(it.id)?.waiter?.complete(false) }
+        expired.forEach { failApproval(it.id) }
         pendingApprovals = approvals.list()
     }
 
     /** Shared gate: allowed operations run, denied ones stop, everything else is queued independently. */
-    fun requestPermission(req: PermissionRequest, label: String, action: () -> Unit): Boolean {
+    fun requestPermission(
+        req: PermissionRequest, label: String, onDenied: (() -> Unit)? = null, action: () -> Unit,
+    ): Boolean {
         return when (permissions.decide(req)) {
             PermissionDecision.ALLOW -> { action(); true }
-            PermissionDecision.DENY -> { permissions.record(req, "denied_by_policy"); notice = "Blocked by a saved permission policy."; false }
-            PermissionDecision.ASK -> { enqueueApproval(req, label, ApprovalAction(req, label, run = action)); false }
+            PermissionDecision.DENY -> {
+                permissions.record(req, "denied_by_policy"); notice = "Blocked by a saved permission policy."
+                onDenied?.invoke(); false
+            }
+            PermissionDecision.ASK -> { enqueueApproval(req, label, ApprovalAction(req, label, run = action, onDeny = onDenied)); false }
         }
     }
 
@@ -208,7 +223,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val entry = decision.entry
         if (decision.outcome != ApprovalOutcome.APPROVED || entry == null) {
             if (decision.outcome == ApprovalOutcome.EXPIRED && entry != null) {
-                dropApprovalAction(entry.id)?.waiter?.complete(false)
+                failApproval(entry.id)
                 notice = "That approval expired."
             } else if (decision.outcome == ApprovalOutcome.DUPLICATE) notice = "That approval was already handled."
             else notice = "That request is no longer valid."
@@ -218,6 +233,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val action = dropApprovalAction(entry.id)
         if (action == null || !entry.binds(action.request)) {
             action?.waiter?.complete(false)
+            action?.onDeny?.invoke()
             notice = "The pending action changed and was not run."
             refreshPending()
             return
@@ -227,6 +243,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (recheck == PermissionDecision.DENY) {
             permissions.record(entry.request, "denied_by_policy")
             action.waiter?.complete(false)
+            action.onDeny?.invoke()
             notice = "Blocked by a saved permission policy."
             refreshPending()
             return
@@ -243,7 +260,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val decision = approvals.decide(targetId, allow = false)
         if (decision.outcome == ApprovalOutcome.DENIED && decision.entry != null) {
             permissions.record(decision.entry.request, "denied")
-            dropApprovalAction(decision.entry.id)?.waiter?.complete(false)
+            failApproval(decision.entry.id)
             notice = "Denied."
         }
         refreshPending()
@@ -252,9 +269,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Cancels one queued approval, or all of them when [id] is null. */
     fun cancelPending(id: String? = null) {
         if (id == null) {
-            approvals.cancelAll().forEach { dropApprovalAction(it.id)?.waiter?.complete(false) }
+            approvals.cancelAll().forEach { failApproval(it.id) }
         } else {
-            approvals.cancel(id).entry?.let { dropApprovalAction(it.id)?.waiter?.complete(false) }
+            approvals.cancel(id).entry?.let { failApproval(it.id) }
         }
         refreshPending()
     }
@@ -2077,6 +2094,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** Turns a blocked editor plan into a concrete reason (Termux missing/disabled is named explicitly). */
+    private fun editorPlanFailure(plan: ExecutionPlan, consequence: String): String {
+        val ctx = getApplication<Application>()
+        return editorBlockedReason(plan, Device.termuxInstalled(ctx), Device.termuxPermission(ctx), consequence)
+    }
+
     private fun loadEditorTab(p: Project, tabId: String) {
         val tab = findEditorTab(tabId) ?: return
         updateEditorTab(tabId) { it.copy(loading = true, error = "", conflict = "", externalChange = "", status = "") }
@@ -2089,7 +2112,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (findEditorTab(tab.id) == null) return
         val plan = planEditorOp(p, TaskCategory.FILE_READ, "efile-read")
         if (!plan.ready) {
-            val why = plan.blockedReason.ifBlank { "Termux workspace is unavailable." }
+            val why = editorPlanFailure(plan, "the file was not opened")
             updateEditorTab(tab.id) { it.copy(loading = false, error = why) }
             return
         }
@@ -2271,13 +2294,16 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun withEditorPermission(p: Project, tool: String, path: String, cwd: String, label: String, action: () -> Unit) {
+    private fun withEditorPermission(
+        p: Project, tool: String, path: String, cwd: String, label: String,
+        onDenied: () -> Unit, action: () -> Unit,
+    ) {
         val target = if (cwd.startsWith("content://")) "saf:$cwd/$path" else "${p.termuxPath}/$path"
         val req = PermissionRequest(
             app = if (agentSelected) AppId.OPENCODE else AppId.CHAT, projectId = p.id,
             category = "file.write", tool = tool, target = target, risk = RiskLevel.MEDIUM, cwd = cwd,
         )
-        requestPermission(req, label) { action() }
+        requestPermission(req, label, onDenied = onDenied) { action() }
     }
 
     /** Saves one tab after approval. [overwrite] is only set after the user explicitly resolves a conflict. */
@@ -2292,7 +2318,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
         val label = (if (tab.isNew) "Create " else "Save ") + tab.path + (if (overwrite) " (overwrite changed file)" else "") +
             " in " + (if (tab.source == EditorSourceKind.SAF) "the linked SAF folder" else p.termuxPath) + "?"
-        withEditorPermission(p, if (tab.isNew) "create" else "save", tab.path, cwd, label) {
+        withEditorPermission(
+            p, if (tab.isNew) "create" else "save", tab.path, cwd, label,
+            onDenied = { updateEditorTab(tabId) { it.copy(status = "Save was denied. The file was not changed.") } },
+        ) {
             performSaveEditorTab(p, tabId, overwrite)
         }
     }
@@ -2382,7 +2411,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         // Termux-managed workspace: validate with the execution router, then write atomically in project.sh.
         viewModelScope.launch {
             val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "efile-write")
-            if (!plan.ready) { fail(plan.blockedReason); return@launch }
+            if (!plan.ready) { fail(editorPlanFailure(plan, "the file was not saved")); return@launch }
             val mode = if (tab.isNew) "create" else if (overwrite) "overwrite" else "update"
             val expected = if (tab.isNew) "-" else tab.originalSha
             val r = withContext(Dispatchers.IO) {
@@ -2473,7 +2502,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
-        withEditorPermission(p, "rename", tab.path, cwd, "Rename ${tab.path} to $newPath?") {
+        withEditorPermission(
+            p, "rename", tab.path, cwd, "Rename ${tab.path} to $newPath?",
+            onDenied = { updateEditorTab(tabId) { it.copy(status = "Rename was denied. The file was not changed.") } },
+        ) {
             performRenameEditorTab(p, tabId, newPath)
         }
     }
@@ -2508,7 +2540,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "efile-rename")
-            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = plan.blockedReason) }; return@launch }
+            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = editorPlanFailure(plan, "the file was not renamed")) }; return@launch }
             val out = withContext(Dispatchers.IO) {
                 runCatching { Termux.project(getApplication(), "efile-rename", p.slug, tab.path + "\n" + newPath, timeoutMs = 30_000) }.getOrNull()
             }
@@ -2536,7 +2568,10 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (tab.isNew) { closeEditorTab(tabId); return }
         if (tab.saving || tab.loading) return
         val cwd = if (tab.source == EditorSourceKind.SAF) tab.treeUri else p.termuxPath
-        withEditorPermission(p, "delete", tab.path, cwd, "Delete ${tab.path}? This cannot be undone.") {
+        withEditorPermission(
+            p, "delete", tab.path, cwd, "Delete ${tab.path}? This cannot be undone.",
+            onDenied = { updateEditorTab(tabId) { it.copy(status = "Delete was denied. The file was not changed.") } },
+        ) {
             performDeleteEditorTab(p, tabId)
         }
     }
@@ -2561,7 +2596,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val plan = planEditorOp(p, TaskCategory.FILE_WRITE, "remove")
-            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = plan.blockedReason) }; return@launch }
+            if (!plan.ready) { updateEditorTab(tabId) { it.copy(status = editorPlanFailure(plan, "the file was not deleted")) }; return@launch }
             val out = withContext(Dispatchers.IO) {
                 runCatching { Termux.project(getApplication(), "remove", p.slug, tab.path, timeoutMs = 30_000) }.getOrNull()
             }

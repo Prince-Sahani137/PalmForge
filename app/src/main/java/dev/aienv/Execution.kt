@@ -4,6 +4,24 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Explanation for a blocked editor file operation. Names a missing/disabled Termux explicitly instead
+ * of falling back to the generic capability-diagnostics text.
+ */
+fun editorBlockedReason(
+    plan: ExecutionPlan, termuxInstalled: Boolean, termuxPermission: Boolean, consequence: String,
+): String {
+    val tail = if (consequence.endsWith(".")) consequence else "$consequence."
+    return when {
+        !termuxInstalled -> "Termux is not installed, so $tail"
+        !termuxPermission -> "Termux command permission is not granted, so $tail"
+        plan.missingTools.contains("diagnostics") ->
+            "Termux is unavailable (disabled or not responding), so $tail"
+        plan.blockedReason.isNotBlank() -> plan.blockedReason
+        else -> "The Termux workspace is unavailable, so $tail"
+    }
+}
+
 /** The three execution environments PalmForge knows about. Nothing else is selected implicitly. */
 enum class ExecutionTarget {
     ANDROID_NATIVE,

@@ -225,6 +225,24 @@ class ExecutionTest {
         assertTrue(plan.blockedReason.contains("nothing was executed", ignoreCase = true))
     }
 
+    @Test fun editorBlockedReasonNamesTermuxProblemsExplicitly() {
+        val diag = ExecutionRouter.plan(request(TaskCategory.FILE_WRITE, "efile-write"), snapshot(diagnosticsValid = false))
+        assertEquals(
+            "Termux is unavailable (disabled or not responding), so the file was not saved.",
+            editorBlockedReason(diag, termuxInstalled = true, termuxPermission = true, consequence = "the file was not saved"),
+        )
+        assertEquals(
+            "Termux is not installed, so the file was not opened.",
+            editorBlockedReason(diag, termuxInstalled = false, termuxPermission = false, consequence = "the file was not opened."),
+        )
+        assertEquals(
+            "Termux command permission is not granted, so the file was not renamed.",
+            editorBlockedReason(diag, termuxInstalled = true, termuxPermission = false, consequence = "the file was not renamed"),
+        )
+        val noWorkspace = ExecutionRouter.plan(request(TaskCategory.FILE_READ, "efile-read"), snapshot(workspaceAvailable = false))
+        assertEquals(noWorkspace.blockedReason, editorBlockedReason(noWorkspace, true, true, "the file was not opened"))
+    }
+
     @Test fun invalidProjectPathsOperationsAndToolsAreRejected() {
         for (bad in listOf("", "/tmp/demo", "~/projects/../other", "~/projects/", "~/projects/Bad", "~/projects/a/b", "~/projects/a\nb", "~/projects/a\\b")) {
             assertNotNull("expected rejected: $bad", validateProjectDirectory(bad))
