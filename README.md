@@ -199,6 +199,15 @@ The **Projects** screen keeps coding work organised in folders under `~/projects
 - **Sync** changes between your phone folder and Termux, with conflict checks.
 - **Git:** connect a GitHub token in Settings, then clone, pull, push and manage branches/remotes. The token is kept in the encrypted vault and never put in a URL or command line.
 
+### 📝 Code editor
+
+Edit project files directly on your phone.
+
+- Open several files in tabs, with undo and redo.
+- Find and replace, with an optional case-sensitive match.
+- Create, rename and delete files.
+- If a file changes on disk, choose to reload it or overwrite it.
+
 ### 🧠 Memory
 
 Memory is PalmForge's notebook. The AI can remember things across chats.
