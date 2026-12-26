@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/Prince-Sahani137/PalmForge/releases/latest"><img alt="Download latest APK" src="https://img.shields.io/badge/Download-latest%20APK-FF8A3D?logo=android&logoColor=white"></a>
   <a href="#requirements"><img alt="Android 8.0 or newer" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white"></a>
-  <img alt="Version 0.21" src="https://img.shields.io/badge/version-0.21-FF8A3D">
+  <img alt="Version 0.21" src="https://img.shields.io/badge/version-0.22-FF8A3D">
   <img alt="No account needed" src="https://img.shields.io/badge/account-not%20needed-6C7A89">
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-brightgreen">
   <a href="LICENSE"><img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
@@ -116,12 +116,12 @@ Open this link on your phone:
 
 **➡️ [Download the latest PalmForge APK](https://github.com/Prince-Sahani137/PalmForge/releases/latest)**
 
-On the release page, tap the file named **`PalmForge-v0.21.apk`** (or the newest version listed). The file is about 7 MB.
+On the release page, tap the file named **`PalmForge-v0.22.apk`** (or the newest version listed). The file is about 7 MB.
 
 ### Step 2 — Install it on your phone
 
 1. Open your phone's **Downloads** (or the notification that says the download finished).
-2. Tap **PalmForge-v0.21.apk**.
+2. Tap **PalmForge-v0.22.apk**.
 3. Android may say *"For your security, your phone is not allowed to install unknown apps from this source."* Tap **Settings**, turn on **Allow from this source**, then go back.
 4. Tap **Install**.
 5. If Play Protect shows a warning, tap **More details → Install anyway**. PalmForge is signed by the project's release key and built automatically by GitHub Actions from this repository.
