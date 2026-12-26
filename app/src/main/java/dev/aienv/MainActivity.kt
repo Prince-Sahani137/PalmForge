@@ -499,7 +499,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             val ok = out?.ok == true
             val text = out?.text ?: r.exceptionOrNull()?.message ?: "Failed."
             result = OpResult(p.id, op, shown, ok, text)
-            if (ok) jobs.complete(job.id, text.take(200)) else jobs.fail(job.id, text.take(200))
+            // Keep the run command on the first line so Project Resume can identify build/test jobs after completion.
+            val jobDetail = if (op == "run") "cmd: ${shown.replace('\n', ' ').take(180)}\n${text.take(200)}" else text.take(200)
+            if (ok) jobs.complete(job.id, jobDetail) else jobs.fail(job.id, jobDetail)
             jobsList = jobs.all(30)
             RuntimeSupervisor.set(RuntimeComponent.AGENT_JOBS, "Idle")
             if (ok) onSuccess()
@@ -517,6 +519,19 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val time = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault())
         val text = store.auditLog(p.id).joinToString("\n") { "${time.format(java.util.Date(it.first))}  ${it.second}" }
         result = OpResult(p.id, "activity", "", true, text.ifEmpty { "Nothing recorded yet." })
+    }
+
+    /** Bounded Project Resume summary from existing saved chats, audit rows, jobs and workspace metadata. */
+    fun projectResume(p: Project): ProjectResume {
+        val termuxAvailable = getApplication<Application>().packageManager.getLaunchIntentForPackage("com.termux") != null
+        return buildProjectResume(
+            project = p,
+            conversations = store.projectChats(p.id),
+            audit = store.recentAudit(p.id, 5),
+            jobs = store.projectJobs(p.id, 10),
+            workspace = store.workspace(p.id),
+            termuxAvailable = termuxAvailable,
+        )
     }
 
     fun showJobs() {

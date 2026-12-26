@@ -14,9 +14,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -221,6 +223,15 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
             Text(project.name, style = MaterialTheme.typography.titleLarge)
             if (project.description.isNotBlank()) Text(project.description, color = colors.onSurfaceVariant)
             Text("Termux folder: ${project.termuxPath} · ${project.workspaceKind} workspace", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            val resume = remember(project.id, project, vm.chats, vm.jobsList, vm.result, vm.working, vm.notice) {
+                vm.projectResume(project)
+            }
+            ProjectResumeCard(project, resume, enabled = !vm.busy) {
+                when (val action = projectResumeAction(resume, project.id)) {
+                    is ResumeAction.OpenConversation -> if (!vm.busy) { vm.openChat(action.conversationId); toChat() }
+                    is ResumeAction.NewChat -> if (!vm.busy) { vm.openChat(null, action.projectId); toChat() }
+                }
+            }
             Button({ vm.openChat(null, project.id); toChat() }, enabled = !vm.busy) { Text("New chat in project") }
             vm.chats.filter { it.project == project.id && !it.archived }.forEach { c ->
                 Panel(Modifier.clickable(enabled = !vm.busy) { vm.openChat(c.id); toChat() }) { Text(c.title, maxLines = 1) }
@@ -360,4 +371,93 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
         if (allowed()) vm.createProject(name, "", desc, type) { selected = it.id }
     }
     prompt?.let { PromptDialog(it) { prompt = null } }
+}
+
+@Composable
+private fun ProjectResumeCard(project: Project, resume: ProjectResume, enabled: Boolean, onResume: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Symbol(R.drawable.ic_chat, null, 16, colors.primary)
+            Text("Project Resume", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            if (project.archived) Text("Archived", color = colors.error, style = MaterialTheme.typography.labelSmall)
+        }
+        if (!resume.hasHistory) {
+            Text("No project history yet. Resume opens a new chat in this project; nothing is inferred from missing records.",
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("Latest conversation", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            val latest = resume.latestConversation
+            if (latest != null) {
+                Text(latest.title.ifBlank { "Untitled chat" }, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val time = continueTimeLabel(latest.updated)
+                Text(if (time.isEmpty()) "Saved project chat" else "Updated $time",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            } else {
+                Text("No active project conversation. Archived chats are not offered here.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            resume.lastActivity?.let { (time, text) ->
+                Text("Last recorded activity", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                val stamp = resumeTimeLabel(time)
+                Text((if (stamp.isEmpty()) "" else "$stamp · ") + text.take(220),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("The activity log records an operation when it starts; it does not confirm the outcome.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            if (resume.recentOperations.isNotEmpty()) {
+                Text("Recent operations", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                resume.recentOperations.forEach { job ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${jobOperationLabel(job)} · ${jobStatusLabel(job.status)}", Modifier.weight(1f),
+                            color = if (job.status == "failed") colors.error else colors.onSurface,
+                            style = MaterialTheme.typography.bodySmall)
+                        val time = continueTimeLabel(job.created)
+                        if (time.isNotEmpty()) Text(time, color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                    val command = jobCommand(job)
+                    if (command.isNotBlank()) Text(command, color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    else if (job.detail.isNotBlank()) Text(job.detail.lineSequence().first(), color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            resume.latestBuildTestJob?.let { job ->
+                Text("Latest build/test job", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Text("${jobOperationLabel(job)} · ${jobStatusLabel(job.status)}",
+                    color = if (job.status == "failed") colors.error else colors.onSurface,
+                    style = MaterialTheme.typography.bodySmall)
+                val command = jobCommand(job)
+                if (command.isNotBlank()) Text("Command: $command", color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(jobOutcomeNote(job), color = if (job.status == "failed") colors.error else colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            if (resume.unresolvedJobs.isNotEmpty()) {
+                Text("Failed or unfinished work", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                resume.unresolvedJobs.forEach { job ->
+                    val command = jobCommand(job)
+                    Text("${jobOperationLabel(job)} — ${jobStatusLabel(job.status)}" +
+                        if (command.isBlank()) "" else ": $command",
+                        color = if (job.status == "failed") colors.error else colors.onSurface,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Text("Suggested next step", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Text(resume.suggestedNextStep, style = MaterialTheme.typography.bodySmall)
+        }
+        if (!resume.termuxAvailable) Text("Termux is not installed on this device, so project commands cannot run.",
+            color = colors.error, style = MaterialTheme.typography.bodySmall)
+        if (!resume.workspaceLinked && project.workspaceKind != "termux") Text("No linked workspace record was found for this project.",
+            color = colors.error, style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onResume, enabled = enabled) { Text("Resume") }
+            val latest = resume.latestConversation
+            Text(if (latest != null) "Opens \"${latest.title.ifBlank { "Untitled chat" }}\"" else "Opens a new chat in this project",
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }

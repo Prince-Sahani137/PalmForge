@@ -364,9 +364,23 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
             buildList { while (c.moveToNext()) add(c.getLong(0) to "${c.getString(1)}: ${c.getString(2)}") }
         }
 
+    /** Bounded recent audit rows for one project, newest first. */
+    fun recentAudit(projectId: String, limit: Int = 5): List<Pair<Long, String>> = readableDatabase
+        .rawQuery("SELECT created, action, detail FROM audit WHERE project_id = ? ORDER BY id DESC LIMIT ?",
+            arrayOf(projectId, limit.coerceIn(1, 50).toString())).use { c ->
+            buildList { while (c.moveToNext()) add(c.getLong(0) to "${c.getString(1)}: ${c.getString(2)}") }
+        }
+
     /** Newest activity first. */
     fun chats(): List<Conversation> = readableDatabase
         .rawQuery("SELECT id, title, archived, updated, project_id FROM conversations ORDER BY updated DESC", null).use { c ->
+            buildList { while (c.moveToNext()) add(Conversation(c.getString(0), c.getString(1), c.getInt(2) != 0, c.getLong(3), c.getString(4))) }
+        }
+
+    /** Conversations saved for one project, newest first. */
+    fun projectChats(projectId: String): List<Conversation> = readableDatabase
+        .rawQuery("SELECT id, title, archived, updated, project_id FROM conversations WHERE project_id = ? ORDER BY updated DESC",
+            arrayOf(projectId)).use { c ->
             buildList { while (c.moveToNext()) add(Conversation(c.getString(0), c.getString(1), c.getInt(2) != 0, c.getLong(3), c.getString(4))) }
         }
 
@@ -471,6 +485,17 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
 
     fun jobs(limit: Int = 50): List<RuntimeJob> = readableDatabase
         .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated FROM runtime_jobs ORDER BY created DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
+            buildList {
+                while (c.moveToNext()) add(RuntimeJob(
+                    c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
+                    c.getInt(5), c.getString(6), c.getLong(7), c.getLong(8)))
+            }
+        }
+
+    /** Bounded job history for one project, newest first. */
+    fun projectJobs(projectId: String, limit: Int = 10): List<RuntimeJob> = readableDatabase
+        .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated FROM runtime_jobs WHERE project_id = ? ORDER BY created DESC LIMIT ?",
+            arrayOf(projectId, limit.coerceIn(1, 50).toString())).use { c ->
             buildList {
                 while (c.moveToNext()) add(RuntimeJob(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
