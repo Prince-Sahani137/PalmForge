@@ -544,7 +544,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     fun installMcp(id: String, name: String, description: String, source: String, url: String, publisher: String, version: String = "", token: String = "", installCommand: String = "") {
         val cleanUrl = url.trim()
-        if (!cleanUrl.startsWith("https://")) { notice = "MCP endpoints must start with https://"; return }
+        McpAccess.validateEndpoint(cleanUrl)?.let { notice = it; return }
         val sid = McpAccess.sanitizeId(id.ifEmpty { name })
         if (store.mcpServer(sid) != null) { notice = "An integration with this id already exists."; return }
         if (token.isNotBlank()) settings.setSecret("mcp:$sid", token.trim())
@@ -568,13 +568,24 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             } }
             mcpBusy = false
             result.onSuccess { tools ->
+                val oldTools = store.mcpTools(server.id)
+                val hadPermissions = store.mcpPermissions(server.id).isNotEmpty()
+                val reauth = McpAccess.reauthRequired(oldTools, tools, hadPermissions)
                 store.replaceMcpTools(server.id, tools)
-                store.saveMcpServer(server.copy(status = "connected", enabled = tools.isNotEmpty()))
-                store.audit("", "mcp.discover", "${server.id}: ${tools.size} tool(s)")
-                notice = "${server.name}: ${tools.size} tool(s) found and enabled. Grant app access below."
+                if (reauth) {
+                    store.revokeMcpPermissions(server.id)
+                    store.saveMcpServer(server.copy(status = "reauth required", enabled = false))
+                    store.audit("", "mcp.reauth", "${server.id}: tools, names or schemas changed; permissions revoked")
+                    notice = "${server.name}: tools, names or schemas changed since access was granted. All app permissions were revoked; review the tools and grant access again."
+                } else {
+                    store.saveMcpServer(server.copy(status = "connected", enabled = tools.isNotEmpty()))
+                    store.audit("", "mcp.discover", "${server.id}: ${tools.size} tool(s)")
+                    notice = "${server.name}: ${tools.size} tool(s) found and enabled. Grant app access below."
+                }
             }.onFailure { e ->
-                store.saveMcpServer(server.copy(status = "error: " + redact(e.message ?: "failed").replace(server.url, "[url]").take(120)))
-                notice = "${server.name}: ${e.message}"
+                val reason = redact(e.message ?: "failed").replace(server.url, "[url]").take(120)
+                store.saveMcpServer(server.copy(status = "error: $reason"))
+                notice = "${server.name}: $reason"
             }
             refreshMcp()
         }
@@ -626,7 +637,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             if (!s.enabled) continue
             for (t in store.mcpTools(s.id)) {
                 if (!McpAccess.allowed(perms, s.id, app, t.name)) continue
-                val schema = runCatching { JSONObject(t.schema.ifBlank { "{}" }) }.getOrDefault(JSONObject().put("type", "object"))
+                // Malformed schemas fail closed and are not offered to the model.
+                if (McpAccess.validateSchema(t.schema) != null) continue
+                val schema = runCatching { JSONObject(t.schema) }.getOrNull() ?: continue
                 out += ChatTool(McpAccess.toolName(s.id, t.name), "[${s.name}] ${t.description.ifBlank { t.name }}", schema)
             }
         }
@@ -639,27 +652,47 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun executeMcpTool(app: String, functionName: String, argumentsJson: String): String {
         val perms = store.mcpPermissions()
-        var server: McpServer? = null
-        var tool: McpTool? = null
-        outer@ for (s in store.mcpServers()) {
+        val matches = mutableListOf<Pair<McpServer, McpTool>>()
+        for (s in store.mcpServers()) {
             if (!s.enabled) continue
-            for (t in store.mcpTools(s.id)) if (McpAccess.toolName(s.id, t.name) == functionName) { server = s; tool = t; break@outer }
+            for (t in store.mcpTools(s.id)) if (McpAccess.toolName(s.id, t.name) == functionName) matches += s to t
         }
-        val s = server ?: return "Unknown or disabled MCP tool: $functionName"
-        val t = tool ?: return "Unknown MCP tool."
+        if (matches.isEmpty()) return "Unknown or disabled MCP tool: $functionName"
+        if (matches.size > 1) {
+            store.audit(projectId, "mcp.denied", "$app ambiguous tool name $functionName")
+            return "MCP call refused: the tool name matches more than one server. Uninstall or rename one of them."
+        }
+        val (s, t) = matches.single()
         if (!McpAccess.allowed(perms, s.id, app, t.name)) {
             store.audit(projectId, "mcp.denied", "$app ${s.id}/${t.name}: app permission not granted")
             return "Permission denied: $app is not allowed to use ${s.id}/${t.name}."
         }
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrElse { return "Invalid arguments: not a JSON object." }
         McpAccess.validateArgs(t.schema, args)?.let { return "Invalid arguments: $it" }
-        val risk = if (t.readOnly) RiskLevel.LOW else RiskLevel.MEDIUM
-        val approved = awaitPermission(PermissionRequest(app = app, projectId = projectId, integration = s.id, tool = t.name,
-            category = "mcp", target = "${s.id}/${t.name}", risk = risk),
-            "MCP ${s.name}: ${t.name}\n${args.toString().take(300)}")
+        // Never trust the server's readOnlyHint; classify risk locally.
+        val risk = McpAccess.localRisk(t.name, t.description)
+        val argsIdentity = McpAccess.canonicalJson(args)
+        val req = PermissionRequest(app = app, projectId = projectId, integration = s.id, tool = t.name,
+            category = "mcp", target = "${s.id}/${t.name}\n$argsIdentity", risk = risk)
+        val approved = awaitPermission(req, "MCP ${s.name}: ${t.name} (risk ${risk.name})\n$argsIdentity")
         if (!approved) {
             store.audit(projectId, "mcp.denied", "$app ${s.id}/${t.name}: approval not given")
             return "The user denied this MCP call."
+        }
+        // Re-check everything immediately before the network call: server, tool schema, permissions
+        // and policy may all have changed while the approval dialog was waiting.
+        val liveServer = store.mcpServer(s.id)
+        val liveTool = liveServer?.let { ls -> store.mcpTools(s.id).firstOrNull { it.name == t.name } }
+        val livePerms = store.mcpPermissions()
+        if (liveServer == null || !liveServer.enabled || liveServer.url != s.url || liveTool == null ||
+            McpAccess.schemaFingerprint(liveTool.schema) != McpAccess.schemaFingerprint(t.schema) ||
+            !McpAccess.allowed(livePerms, s.id, app, t.name)) {
+            store.audit(projectId, "mcp.denied", "$app ${s.id}/${t.name}: changed or revoked before call")
+            return "MCP call cancelled: the server, tool schema or app permission changed after approval."
+        }
+        if (permissions.decide(req) == PermissionDecision.DENY) {
+            permissions.record(req, "denied_by_policy")
+            return "MCP call blocked by a saved permission policy."
         }
         val result = withContext(Dispatchers.IO) { runCatching {
             val client = McpClient(s.url, settings.secret("mcp:${s.id}"))
@@ -667,7 +700,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             client.callTool(t.name, args)
         } }
         store.audit(projectId, "mcp.call", "$app ${s.id}/${t.name}: " + if (result.isSuccess) "ok" else "failed")
-        return result.getOrElse { "MCP call failed: ${redact(it.message ?: "error")}" }
+        return result.getOrElse { wrapUntrusted("mcp:${s.id}/${t.name}", "MCP call failed: ${redact(it.message ?: "error")}") }
     }
 
     /** Servers OpenCode may use, with credentials only as environment variable references. */

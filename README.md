@@ -220,6 +220,7 @@ MCP lets the AI use extra remote tools (for example a documentation lookup servi
 - Each app (Chat, OpenCode, Telegram, WhatsApp) has its own permission switches, denied by default.
 - Only remote HTTPS servers are supported; local server programs are never downloaded or run.
 - Tool results are treated as untrusted data, and every tool call asks permission unless you allow it.
+- Tool schemas and arguments are validated locally before any call; malformed schemas fail closed, the server's "read-only" claim is not trusted, and changed tools or schemas revoke app permissions until you re-grant them.
 
 ### 📱 Device mode
 

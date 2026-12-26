@@ -104,7 +104,9 @@ private fun McpDetail(vm: ChatModel, server: McpServer, back: () -> Unit) {
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(t.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    if (t.readOnly) Text("read-only", color = colors.primary, style = MaterialTheme.typography.labelSmall)
+                    val localRisk = McpAccess.localRisk(t.name, t.description)
+                    Text("local risk: ${localRisk.name}", color = if (localRisk == RiskLevel.HIGH) colors.error else colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall)
                 }
                 if (t.description.isNotEmpty()) Text(t.description, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 4)
                 val args = runCatching { org.json.JSONObject(t.schema).optJSONObject("properties")?.keys()?.asSequence()?.toList().orEmpty() }.getOrDefault(emptyList())
@@ -235,7 +237,7 @@ private fun CustomMcpDialog(vm: ChatModel, onDismiss: () -> Unit, installed: (St
     var url by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    val valid = name.isNotBlank() && url.trim().startsWith("https://")
+    val valid = name.isNotBlank() && McpAccess.validateEndpoint(url.trim()) == null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add custom MCP server") },

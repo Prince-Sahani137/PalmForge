@@ -30,7 +30,7 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 | 3 | P0 | Approval UI | The dialog showed only a label (often truncated to 120 chars in `projectOp`) and did not show full command, cwd, target resources or risk explanation; an approval could hide trailing dangerous arguments. | Show complete command/args, cwd, exact target/resources, requester/session, risk reason; expandable details. | PLANNED (Stage 4) |
 | 4 | P0 | WhatsApp relay | Relay accepted unsigned webhooks when `WHATSAPP_APP_SECRET` was unset, compared signatures non-constantly, accepted secrets in query strings, and lacked replay/body-size validation. | Fail closed without app secret, raw-body HMAC-SHA256 constant-time verification, replay protection, limits, auth headers, validation and tests. | FIXED AND TESTED (Stage 2) |
 | 5 | P0 | Telegram/WhatsApp auth | Pairing/authorization needs per-sender IDs, private-chat restrictions for sensitive commands, expiring single-use pairing challenges and per-command revalidation. | Explicit sender authorization, private-chat gate, rate limits/cooldowns, expiry and revalidation on every sensitive command with tests. | FIXED AND TESTED (Stage 2) |
-| 6 | P0 | MCP | Tool schema validation and authorization relied on remote `readOnlyHint` and did not detect schema/identity changes or recheck permission before the network call; audit/logging needed stronger credential redaction and response/time limits. | Strict local schema validator, fail-closed risk classification, permission bound to server+tool, schema fingerprint change forces reauth, pre-call recheck, URL/size/timeout/output handling and tests. | PLANNED (Stage 3) |
+| 6 | P0 | MCP | Tool schema validation and authorization relied on remote `readOnlyHint` and did not detect schema/identity changes or recheck permission before the network call; audit/logging needed stronger credential redaction and response/time limits. | Strict local schema validator, fail-closed risk classification, permission bound to server+tool, schema fingerprint change forces reauth, pre-call recheck, URL/size/timeout/output handling and tests. | FIXED AND TESTED (Stage 3) |
 | 7 | P1 | ZIP/import | `project.sh importzip` used `unzip -qo` directly into the project directory without validating paths, symlinks, entry sizes/counts, nesting, or preventing overwrite. | Validate every entry, block traversal/absolute/symlink/duplicates/oversized/bombs, stage in isolated dir, check final paths, atomic promotion, cleanup and archive tests. | PLANNED (Stage 4) |
 | 8 | P1 | Credentials | `redact()` covers a few patterns but not all query parameters, headers, JSON fields, URL credentials or exception paths; audit/log review across providers, relay, Git and MCP needed. | Central redaction for query/URL/header/token forms, no secrets in argv/logs/audit/exception text, tests. | PLANNED (Stage 5) |
 | 9 | P1 | CI/release | Workflow used mutable action tags, combined build/test/signing in one job with signing secrets exposed to that job, and did not explicitly separate validation from signing or inspect artifacts. | Pin third-party actions to commit SHAs, least-privilege permissions, separate validation and signing jobs, signing only on trusted refs, artifact checks, no secret output. | PLANNED (Stage 5) |
@@ -99,5 +99,64 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 
 ### Verification
 - `node --test relay/whatsapp-relay.test.mjs` — 9 passed.
+- `./gradlew --offline testDebugUnitTest` — passed.
+- `./gradlew --offline assembleDebug` — passed.
+
+## Stage 3 — MCP validation and authorization
+
+### Changes
+- `Mcp.kt` (`McpAccess`):
+  - Strict local schema validation: malformed/non-object schemas fail closed; validates
+    `type` (string or type array), `properties` must be an object, `required` must be an array of
+    strings, nested schemas/`items`/`additionalProperties`/`enum`, nesting depth and property count.
+  - Strict argument validation: missing required, explicit `null` unless the schema allows
+    `null`, wrong primitive/number/integer/boolean/array/object types, unexpected properties
+    rejected unless schema allows them (`additionalProperties: true` or schema), nested
+    objects/arrays, enum values and item limits.
+  - `localRisk(name, description)` classifies risk locally (HIGH for mutating/exec/send-style
+    names, LOW for clearly read-only verbs, MEDIUM otherwise). The server-provided
+    `readOnlyHint` is never used for authorization; UI shows the local risk.
+  - `validateEndpoint(url)` requires HTTPS, a host, rejects userinfo credentials, fragments,
+    whitespace/control characters and malformed URLs; `McpClient`, installation, registry parsing
+    and custom server dialog use it.
+  - `canonicalJson`, `schemaFingerprint`, `toolsChanged`, `reauthRequired` bind tool identity and
+    schema to permissions. Tool argument JSON is part of the approval `PermissionRequest.target`,
+    so an "always allow" applies only to the exact approved arguments.
+  - `McpLimits`: connect/read timeouts, a 1 MiB response read limit (`readLimited`) and 12,000
+    character tool-output cap.
+- `McpClient`: validates endpoints; reads error and success bodies through the bounded reader;
+  missing `inputSchema` normalises to an empty object schema (invalid ones fail closed); server
+  error text redacted/truncated; outputs still wrapped as untrusted.
+- `McpAccess.allowed` now fails closed if conflicting rows exist (deny wins), tool row overrides
+  server row; permissions remain keyed by server + app + tool.
+- `MainActivity`:
+  - `discoverMcp` compares previously stored tools with freshly listed tools; if permissions
+    existed and any tool was added/removed/renamed or its schema changed, all permissions for the
+    server are revoked, the server is disabled with status `reauth required`, and an
+    `mcp.reauth` audit row is written.
+  - `executeMcpTool` resolves the function name uniquely (ambiguous/duplicate names refused),
+    re-checks the app permission matrix, validates schema/arguments before approval, uses local
+    risk, includes canonical arguments in the bound request, and after approval (immediately
+    before the network call) reloads the server, tool schema, app permissions and permission
+    policy, refusing if anything changed or was revoked. Failure output is redacted and wrapped
+    as untrusted.
+  - `chatMcpTools` does not offer tools with malformed schemas.
+- `Data.kt`: `revokeMcpPermissions(serverId)`.
+- `McpUi.kt`: shows locally computed risk instead of trusting the server's read-only badge;
+  custom URL validation uses the shared endpoint validator.
+
+### Tests added (`McpTest`)
+- Malformed schemas fail closed (bad JSON, wrong root type, properties not object, bad required,
+  bad nested type, bad additionalProperties, `{}`).
+- Strict arguments: unexpected params, nulls, integers, arrays with item schema, nested objects,
+  explicit `additionalProperties: true`, enums.
+- Remote `readOnlyHint` not trusted; local risk classification for destructive/read/send/unknown.
+- Tool identity/schema changes and reauth requirement (canonical key-order insensitivity, changed
+  schema/property, renamed/added tool, first discovery with existing permissions).
+- Permission binding across server/app/tool and deny-wins conflicts.
+- Endpoint validation and `McpClient` constructor rejection for http/userinfo.
+- Bounded response reader and redaction of query/header/URL credentials.
+
+### Verification
 - `./gradlew --offline testDebugUnitTest` — passed.
 - `./gradlew --offline assembleDebug` — passed.

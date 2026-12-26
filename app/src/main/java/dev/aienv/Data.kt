@@ -578,6 +578,9 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
     fun clearMcpToolPermissions(serverId: String, app: String) =
         writableDatabase.delete("mcp_permissions", "server_id = ? AND app = ? AND tool != ''", arrayOf(serverId, app))
 
+    fun revokeMcpPermissions(serverId: String) =
+        writableDatabase.delete("mcp_permissions", "server_id = ?", arrayOf(serverId))
+
     // ---- Messaging gateway (database version 8) ----
 
     fun peers(channel: String = ""): List<MessagingPeer> = readableDatabase

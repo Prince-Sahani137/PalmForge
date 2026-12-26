@@ -2,7 +2,9 @@ package dev.aienv
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 
@@ -49,38 +51,225 @@ object McpAccess {
      * Default is denied; nothing is reachable until the user enables it.
      */
     fun allowed(perms: List<McpPerm>, serverId: String, app: String, tool: String): Boolean {
-        perms.firstOrNull { it.serverId == serverId && it.app == app && it.tool == tool }?.let { return it.allowed }
-        return perms.firstOrNull { it.serverId == serverId && it.app == app && it.tool == "" }?.allowed ?: false
+        val exact = perms.filter { it.serverId == serverId && it.app == app && it.tool == tool }
+        if (exact.isNotEmpty()) return exact.any { it.allowed } && exact.none { !it.allowed }
+        val server = perms.filter { it.serverId == serverId && it.app == app && it.tool == "" }
+        return server.any { it.allowed } && server.none { !it.allowed }
+    }
+
+    /** Stable canonical JSON used to bind approvals and schema identity. */
+    fun canonicalJson(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().toList().sorted()
+            .joinToString(",", "{", "}") { k -> JSONObject.quote(k) + ":" + canonicalJson(value.opt(k)) }
+        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonicalJson(value.opt(it)) }
+        is String -> JSONObject.quote(value)
+        is Boolean, is Number -> value.toString()
+        else -> JSONObject.quote(value.toString())
+    }
+
+    /** Server-side readOnlyHint is untrusted; classify risk locally from the tool name and description. */
+    fun localRisk(name: String, description: String = ""): RiskLevel {
+        fun words(raw: String) = raw.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2").lowercase()
+        val all = words(name + " " + description)
+        if (MUTATING.containsMatchIn(all)) return RiskLevel.HIGH
+        val n = words(name)
+        return if (READ_ONLY_VERB.containsMatchIn(n)) RiskLevel.LOW else RiskLevel.MEDIUM
+    }
+
+    private val MUTATING = Regex("(?i)(^|[^a-z])(delete|remove|drop|destroy|truncate|wipe|purge|kill|exec|execute|shell|command|write|update|create|insert|modify|patch|put|post|push|merge|reset|revoke|grant|admin|deploy|install|uninstall|move|rename|chmod|chown|send|email|message|purchase|pay|transfer|invoke|eval|set|add|edit|apply|run|start|stop|restart|prune|commit)([^a-z]|$)")
+    private val READ_ONLY_VERB = Regex("(?i)(^|[^a-z])(list|get|search|read|fetch|find|query|describe|show|view|status|health|ping|version|info|lookup|resolve|count|check|validate|head|stat|map)([^a-z]|$)")
+    private val VALID_TYPES = setOf("string", "number", "integer", "boolean", "array", "object", "null")
+
+    /** Rejects http, missing hosts, userinfo credentials, fragments and whitespace/control characters. */
+    fun validateEndpoint(url: String): String? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return "MCP endpoint is missing"
+        if (clean.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return "MCP endpoint contains invalid characters"
+        if (!clean.startsWith("https://", ignoreCase = true)) return "MCP endpoints must start with https://"
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return "Invalid MCP endpoint URL"
+        if (!uri.isAbsolute || !uri.scheme.equals("https", ignoreCase = true)) return "MCP endpoints must start with https://"
+        if (uri.host.isNullOrBlank()) return "Invalid MCP endpoint host"
+        if (uri.userInfo != null) return "MCP endpoint must not contain credentials"
+        if (uri.fragment != null) return "MCP endpoint must not contain a fragment"
+        return null
+    }
+
+    /** Validates the JSON Schema itself; malformed schemas fail closed. */
+    fun validateSchema(schema: String): String? {
+        val s = runCatching { JSONObject(schema.ifBlank { "" }) }.getOrNull()
+            ?: return "Malformed tool schema: not a JSON object"
+        val rootType = schemaTypes(s.opt("type")) ?: return "Malformed tool schema: invalid root type"
+        if (rootType.isEmpty() || "object" !in rootType) return "Malformed tool schema: root type must be object"
+        return checkSchemaNode(s, "$", 0)
+    }
+
+    private fun schemaTypes(node: Any?): List<String>? = when (node) {
+        null -> emptyList()
+        is String -> if (node in VALID_TYPES) listOf(node) else null
+        is JSONArray -> {
+            if (node.length() == 0) null else {
+                val out = mutableListOf<String>()
+                var ok = true
+                for (i in 0 until node.length()) {
+                    val t = node.opt(i)
+                    if (t !is String || t !in VALID_TYPES) { ok = false; break }
+                    out += t
+                }
+                if (ok) out else null
+            }
+        }
+        else -> null
+    }
+
+    private fun checkSchemaNode(s: JSONObject, path: String, depth: Int): String? {
+        if (depth > 20) return "Malformed tool schema: nesting too deep"
+        if (schemaTypes(s.opt("type")) == null) return "Malformed tool schema: invalid type at $path"
+        if (s.has("properties")) {
+            val props = s.optJSONObject("properties") ?: return "Malformed tool schema: properties must be an object at $path"
+            if (props.length() > 200) return "Malformed tool schema: too many properties at $path"
+            val keys = props.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val def = props.optJSONObject(key) ?: return "Malformed tool schema: invalid property $key at $path"
+                checkSchemaNode(def, "$path.$key", depth + 1)?.let { return it }
+            }
+        }
+        if (s.has("required")) {
+            val req = s.optJSONArray("required") ?: return "Malformed tool schema: required must be an array at $path"
+            for (i in 0 until req.length()) {
+                val key = req.opt(i)
+                if (key !is String || key.isEmpty()) return "Malformed tool schema: invalid required entry at $path"
+            }
+        }
+        if (s.has("items")) {
+            val items = s.optJSONObject("items") ?: return "Malformed tool schema: items must be a schema object at $path"
+            checkSchemaNode(items, "$path[]", depth + 1)?.let { return it }
+        }
+        if (s.has("additionalProperties")) {
+            val ap = s.opt("additionalProperties")
+            if (ap !is Boolean && ap !is JSONObject) return "Malformed tool schema: invalid additionalProperties at $path"
+            if (ap is JSONObject) checkSchemaNode(ap, "$path.*", depth + 1)?.let { return it }
+        }
+        if (s.has("enum") && s.optJSONArray("enum") == null) return "Malformed tool schema: enum must be an array at $path"
+        return null
     }
 
     /** Checks tool arguments against the JSON schema from tools/list. Returns an error message or null. */
     fun validateArgs(schema: String, args: JSONObject?): String? {
-        val s = runCatching { JSONObject(schema.ifBlank { "{}" }) }.getOrNull() ?: return null
-        val obj = args ?: JSONObject()
-        val required = s.optJSONArray("required")
-        if (required != null) for (i in 0 until required.length()) {
-            val key = required.optString(i)
-            if (!obj.has(key) || obj.isNull(key)) return "Missing required argument: $key"
+        validateSchema(schema)?.let { return it }
+        val s = runCatching { JSONObject(schema) }.getOrNull() ?: return "Malformed tool schema"
+        return validateObject(args ?: JSONObject(), s, "$", 0)
+    }
+
+    private fun validateObject(obj: JSONObject, schema: JSONObject, path: String, depth: Int): String? {
+        val props = schema.optJSONObject("properties")
+        schema.optJSONArray("required")?.let { req ->
+            for (i in 0 until req.length()) {
+                val key = req.optString(i)
+                if (!obj.has(key) || obj.isNull(key)) return "Missing required argument: ${argPath(path, key)}"
+            }
         }
-        val props = s.optJSONObject("properties") ?: return null
         val keys = obj.keys()
         while (keys.hasNext()) {
             val key = keys.next()
-            val def = props.optJSONObject(key) ?: continue
-            if (obj.isNull(key)) continue
-            val v = obj.get(key)
-            when (def.optString("type")) {
-                "string" -> if (v !is String) return "Argument $key must be a string"
-                "number" -> if (v !is Number) return "Argument $key must be a number"
-                "integer" -> if (v !is Number || v.toDouble() != Math.floor(v.toDouble())) return "Argument $key must be an integer"
-                "boolean" -> if (v !is Boolean) return "Argument $key must be true or false"
-                "array" -> if (v !is JSONArray) return "Argument $key must be a list"
-                "object" -> if (v !is JSONObject) return "Argument $key must be an object"
+            val def = props?.optJSONObject(key)
+            if (def == null) {
+                when (val ap = schema.opt("additionalProperties")) {
+                    true -> {}
+                    is JSONObject -> validateValue(obj.get(key), ap, argPath(path, key), depth + 1)?.let { return it }
+                    else -> return "Unexpected argument: ${argPath(path, key)}"
+                }
+            } else {
+                validateValue(obj.get(key), def, argPath(path, key), depth + 1)?.let { return it }
             }
         }
         return null
     }
+
+    private fun validateValue(value: Any?, def: JSONObject, path: String, depth: Int): String? {
+        if (depth > 20) return "Arguments too deeply nested"
+        val types = schemaTypes(def.opt("type")) ?: return "Malformed tool schema at $path"
+        if (value == null || value == JSONObject.NULL) {
+            return if ("null" in types) null else "$path must not be null"
+        }
+        if (types.isNotEmpty() && types.none { matchesType(it, value) }) {
+            return "$path must be ${types.joinToString(" or ")}"
+        }
+        def.optJSONArray("enum")?.let { arr ->
+            var ok = false
+            for (i in 0 until arr.length()) if (canonicalJson(arr.opt(i)) == canonicalJson(value)) { ok = true; break }
+            if (!ok) return "$path is not an allowed value"
+        }
+        when (value) {
+            is JSONObject -> validateObject(value, def, path, depth)?.let { return it }
+            is JSONArray -> {
+                val items = def.opt("items")
+                if (items is JSONObject) for (i in 0 until value.length()) {
+                    validateValue(value.opt(i), items, "$path[$i]", depth + 1)?.let { return it }
+                }
+                if (def.has("minItems") && value.length() < def.optInt("minItems", 0)) return "$path has too few items"
+                if (def.has("maxItems") && value.length() > def.optInt("maxItems", Int.MAX_VALUE)) return "$path has too many items"
+            }
+        }
+        return null
+    }
+
+    private fun matchesType(type: String, value: Any?): Boolean = when (type) {
+        "string" -> value is String
+        "number" -> value is Number
+        "integer" -> value is Number && value.toDouble().isFinite() && value.toDouble() == Math.floor(value.toDouble())
+        "boolean" -> value is Boolean
+        "array" -> value is JSONArray
+        "object" -> value is JSONObject
+        "null" -> value == null || value == JSONObject.NULL
+        else -> false
+    }
+
+    private fun argPath(parent: String, key: String): String = if (parent == "$") key else parent.removePrefix("$.") + "." + key
+
+    /** Canonical schema identity for a tool, insensitive to JSON key order. */
+    fun schemaFingerprint(schema: String): String {
+        val parsed = runCatching { JSONObject(schema.ifBlank { "" }) }.getOrNull()
+        return if (parsed != null) canonicalJson(parsed) else "raw:" + schema.trim()
+    }
+
+    /** True when a tool's name, schema or presence changed; permissions must then be re-granted. */
+    fun toolsChanged(old: List<McpTool>, fresh: List<McpTool>): Boolean {
+        if (old.size != fresh.size) return true
+        val before = old.associate { it.name to schemaFingerprint(it.schema) }
+        return fresh.any { before[it.name] != schemaFingerprint(it.schema) }
+    }
+
+    /** Any tool-set change invalidates existing grants; a first discovery does too when permissions existed. */
+    fun reauthRequired(old: List<McpTool>, fresh: List<McpTool>, hadPermissions: Boolean): Boolean =
+        hadPermissions && toolsChanged(old, fresh)
 }
+
+/** Bounds on network reads so a hostile MCP server cannot exhaust memory. */
+object McpLimits {
+    const val CONNECT_TIMEOUT_MS = 10_000
+    const val READ_TIMEOUT_MS = 60_000
+    const val MAX_RESPONSE_BYTES = 1024 * 1024
+    const val MAX_TOOL_OUTPUT_CHARS = 12_000
+
+    fun readLimited(input: InputStream, limit: Int = MAX_RESPONSE_BYTES): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > limit) throw IllegalStateException("MCP response exceeded $limit bytes")
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+}
+
 
 /** Streamable HTTP MCP client (JSON-RPC 2.0 over POST). Blocking; call from IO. */
 class McpClient(private val url: String, private val token: String = "") {
@@ -89,15 +278,15 @@ class McpClient(private val url: String, private val token: String = "") {
     private var nextId = 1
 
     init {
-        require(url.startsWith("https://")) { "Only https:// MCP endpoints are supported." }
+        McpAccess.validateEndpoint(url)?.let { throw IllegalArgumentException(it) }
     }
 
     private fun post(body: JSONObject, notification: Boolean = false): JSONObject? {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             instanceFollowRedirects = false
-            connectTimeout = 10_000
-            readTimeout = 60_000
+            connectTimeout = McpLimits.CONNECT_TIMEOUT_MS
+            readTimeout = McpLimits.READ_TIMEOUT_MS
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json, text/event-stream")
@@ -110,11 +299,11 @@ class McpClient(private val url: String, private val token: String = "") {
         c.getHeaderField("Mcp-Session-Id")?.takeIf { it.isNotEmpty() }?.let { sessionId = it }
         if (code == 202 || code == 204) return null
         if (code !in 200..299) {
-            val err = runCatching { c.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
+            val err = runCatching { c.errorStream?.let { McpLimits.readLimited(it) } }.getOrNull().orEmpty()
             error("MCP server answered $code: " + redact(if (token.isNotEmpty()) err.replace(token, "[secret]") else err).take(240))
         }
         val type = c.contentType.orEmpty()
-        val text = c.inputStream.bufferedReader().use { it.readText() }
+        val text = McpLimits.readLimited(c.inputStream)
         if (type.contains("text/event-stream")) {
             // Each SSE event may hold one JSON-RPC message. Return the matching response.
             val wanted = if (notification) null else body.optInt("id", -1)
@@ -162,7 +351,7 @@ class McpClient(private val url: String, private val token: String = "") {
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
                 val name = t.optString("name").takeIf { it.isNotEmpty() } ?: continue
-                val schema = t.optJSONObject("inputSchema")?.toString() ?: "{}"
+                val schema = t.optJSONObject("inputSchema")?.toString() ?: """{"type":"object","properties":{}}"""
                 val annotations = t.optJSONObject("annotations")
                 out += McpTool(serverId = "", name = name, description = t.optString("description").take(500),
                     schema = schema, readOnly = annotations?.optBoolean("readOnlyHint", false) ?: false)
@@ -184,12 +373,12 @@ class McpClient(private val url: String, private val token: String = "") {
                 when (part.optString("type")) {
                     "text" -> parts += part.optString("text")
                     "resource" -> parts += part.optJSONObject("resource")?.optString("text").orEmpty()
-                    else -> parts += "[${part.optString("type", "content")} omitted]"
+                    else -> parts += "[${part.optString("type").ifEmpty { "content" }} omitted]"
                 }
             }
         }
-        if (parts.isEmpty() && result.has("structuredContent")) parts += result.opt("structuredContent").toString()
-        val text = parts.joinToString("\n").ifBlank { "(empty result)" }.take(12_000)
+        if (parts.isEmpty() && result.has("structuredContent")) parts += result.opt("structuredContent")?.toString().orEmpty()
+        val text = parts.joinToString("\n").ifBlank { "(empty result)" }.take(McpLimits.MAX_TOOL_OUTPUT_CHARS)
         val isError = result.optBoolean("isError", false)
         return wrapUntrusted("mcp:$name", if (isError) "Tool reported an error:\n$text" else text)
     }
@@ -245,7 +434,7 @@ object McpRegistry {
             if (remotes != null) for (j in 0 until remotes.length()) {
                 val r = remotes.optJSONObject(j) ?: continue
                 val u = r.optString("url")
-                if (r.optString("type") == "streamable-http" && u.startsWith("https://")) { remoteUrl = u; break }
+                if (r.optString("type") == "streamable-http" && McpAccess.validateEndpoint(u) == null) { remoteUrl = u; break }
             }
             val packages = mutableListOf<String>()
             s.optJSONArray("packages")?.let { p ->
