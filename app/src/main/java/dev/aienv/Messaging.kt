@@ -14,8 +14,101 @@ const val WA = "whatsapp"
 data class IncomingMessage(
     val channel: String, val chatId: String, val senderId: String, val text: String,
     val updateId: Long = 0, val messageId: String = "", val seq: Long = 0, val senderName: String = "",
-    val callbackId: String = "", val callbackData: String = "",
+    val callbackId: String = "", val callbackData: String = "", val chatType: String = "",
 )
+
+/**
+ * Messaging authorization policy. The sender is the identity; a group chat ID is never an identity.
+ * Private chats are required for every command (and for pairing). [chatType] is filled by the
+ * Telegram parser; WhatsApp Cloud API messages are one-to-one by construction.
+ */
+object MessagingAccess {
+    val SENSITIVE_COMMANDS = setOf(
+        "/connect", "/disconnect", "/keys", "/remember", "/memory", "/forget", "/phone",
+        "/startopencode", "/stopopencode", "/rename",
+    )
+
+    fun isPrivateChat(msg: IncomingMessage): Boolean = when (msg.channel) {
+        TG -> (msg.chatType == "private" || msg.chatType.isEmpty()) && msg.senderId.isNotEmpty() && msg.senderId == msg.chatId
+        WA -> msg.senderId.isNotEmpty() && msg.senderId == msg.chatId
+        else -> false
+    }
+
+    fun isAuthorized(msg: IncomingMessage, allowedPeerIds: Set<String>): Boolean =
+        isPrivateChat(msg) && msg.chatId == msg.senderId && msg.senderId in allowedPeerIds
+
+    fun canPair(msg: IncomingMessage): Boolean = isPrivateChat(msg)
+
+    /** All commands are private-chat only by default; sensitive commands are additionally listed here. */
+    fun canRunCommand(msg: IncomingMessage, allowedPeerIds: Set<String>, command: String): Boolean =
+        isAuthorized(msg, allowedPeerIds) && (command !in SENSITIVE_COMMANDS || isPrivateChat(msg))
+}
+
+/** Sliding-window pairing attempt limiter with per-sender and global cooldowns. Pure for JVM tests. */
+class PairingRateLimiter(
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val maxPerPeer: Int = 5,
+    private val maxGlobal: Int = 30,
+    private val windowMs: Long = 10 * 60_000L,
+    private val cooldownMs: Long = 30_000L,
+) {
+    private val attempts = mutableMapOf<String, MutableList<Long>>()
+    private val blockedUntil = mutableMapOf<String, Long>()
+    private val global = ArrayDeque<Long>()
+
+    private fun prune(times: MutableList<Long>, now: Long) = times.removeAll { now - it >= windowMs }
+
+    @Synchronized
+    fun allow(channel: String, senderId: String): Boolean {
+        val now = clock()
+        if (senderId.isEmpty()) return false
+        val key = "$channel:$senderId"
+        val times = attempts.getOrPut(key) { mutableListOf() }
+        prune(times, now)
+        val until = blockedUntil[key] ?: 0L
+        while (global.isNotEmpty() && now - global.first() >= windowMs) global.removeFirst()
+        if (now < until) return false
+        if (global.size >= maxGlobal) return false
+        return times.size < maxPerPeer
+    }
+
+    @Synchronized
+    fun recordFailure(channel: String, senderId: String) {
+        val now = clock()
+        val key = "$channel:$senderId"
+        val times = attempts.getOrPut(key) { mutableListOf() }
+        prune(times, now)
+        times += now
+        if (times.size >= maxPerPeer) blockedUntil[key] = now + cooldownMs
+        global.addLast(now)
+        while (global.size > maxGlobal * 2) global.removeFirst()
+    }
+
+    @Synchronized
+    fun recordSuccess(channel: String, senderId: String) {
+        val key = "$channel:$senderId"
+        attempts.remove(key)
+        blockedUntil.remove(key)
+    }
+}
+
+/** True only for an unused, unexpired, case-insensitively matching pairing code. */
+fun pairCodeMatches(storedCode: String?, expires: Long, used: Boolean, input: String, now: Long): Boolean {
+    if (used || storedCode.isNullOrEmpty() || expires <= now) return false
+    val clean = input.trim().uppercase()
+    return clean.isNotEmpty() && clean == storedCode.trim().uppercase()
+}
+
+/** Builds the relay inbox URL; the secret is sent in an Authorization header, never in the URL. */
+fun relayInboxUrl(baseUrl: String, after: Long, waitSec: Int): URL {
+    val base = baseUrl.trim()
+    val uri = runCatching { java.net.URI(base) }.getOrElse { throw IllegalArgumentException("Invalid relay URL") }
+    require(uri.scheme.equals("https", ignoreCase = true)) { "Relay URL must start with https://" }
+    require(!uri.host.isNullOrBlank()) { "Invalid relay URL" }
+    require(uri.userInfo == null) { "Relay URL must not contain credentials" }
+    require(uri.query == null && uri.fragment == null) { "Relay URL must not contain a query or fragment" }
+    return URL(base.trimEnd('/') + "/inbox?after=${after.coerceAtLeast(0)}&wait=${waitSec.coerceIn(0, 25)}")
+}
 
 data class MessagingPeer(val channel: String, val peerId: String, val label: String = "", val added: Long = 0)
 data class MessagingLink(val channel: String, val peerId: String, val conversationId: String, val projectId: String = "", val created: Long = 0, val updated: Long = 0)
@@ -155,26 +248,29 @@ fun parseTelegramUpdates(body: String): List<IncomingMessage> {
         val id = update.optLong("update_id", 0)
         val callback = update.optJSONObject("callback_query")
         if (callback != null) {
-            val from = callback.optJSONObject("from")
-            if (from?.optBoolean("is_bot", false) == true) continue
+            val from = callback.optJSONObject("from") ?: continue
+            if (from.optBoolean("is_bot", false)) continue
+            val senderId = from.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
             val msg = callback.optJSONObject("message")
-            val chatId = msg?.optJSONObject("chat")?.opt("id")?.toString()
-                ?.takeIf { it.isNotEmpty() && it != "null" } ?: from?.opt("id")?.toString() ?: continue
-            val senderId = from?.opt("id")?.toString() ?: chatId
+            val chat = msg?.optJSONObject("chat")
+            val chatId = chat?.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: senderId
             val data = callback.optString("data").takeIf { it.isNotEmpty() } ?: continue
             out += IncomingMessage(TG, chatId, senderId, "", updateId = id,
                 messageId = msg?.opt("message_id")?.toString().orEmpty(), senderName = personName(from),
-                callbackId = callback.optString("id"), callbackData = data)
+                callbackId = callback.optString("id"), callbackData = data,
+                chatType = chat?.optString("type").orEmpty())
             continue
         }
         val msg = update.optJSONObject("message") ?: continue
-        val from = msg.optJSONObject("from")
-        if (from?.optBoolean("is_bot", false) == true) continue
-        val chatId = msg.optJSONObject("chat")?.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
-        val senderId = from?.opt("id")?.toString() ?: chatId
+        val from = msg.optJSONObject("from") ?: continue
+        if (from.optBoolean("is_bot", false)) continue
+        val senderId = from.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
+        val chat = msg.optJSONObject("chat")
+        val chatId = chat?.opt("id")?.toString()?.takeIf { it.isNotEmpty() && it != "null" } ?: continue
         val text = msg.optString("text").ifEmpty { msg.optString("caption") }
         out += IncomingMessage(TG, chatId, senderId, text, updateId = id,
-            messageId = msg.opt("message_id")?.toString().orEmpty(), senderName = personName(from))
+            messageId = msg.opt("message_id")?.toString().orEmpty(), senderName = personName(from),
+            chatType = chat?.optString("type").orEmpty())
     }
     return out
 }
@@ -631,19 +727,21 @@ class WhatsAppRelay(private val baseUrl: String, private val secret: String) {
     @Volatile private var active: HttpURLConnection? = null
 
     init {
-        require(baseUrl.startsWith("https://")) { "Relay URL must start with https://" }
+        require(secret.isNotBlank()) { "Relay secret is required" }
+        relayInboxUrl(baseUrl, 0, 0)
     }
 
     fun cancel() { runCatching { active?.disconnect() } }
 
     fun inbox(after: Long, waitSec: Int = 15): List<IncomingMessage> {
-        val url = baseUrl.trimEnd('/') + "/inbox?after=$after&wait=${waitSec.coerceIn(0, 25)}&secret=" + URLEncoder.encode(secret, "UTF-8")
+        val url = relayInboxUrl(baseUrl, after, waitSec).toString()
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = (waitSec + 20) * 1000
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Authorization", "Bearer $secret")
         }
         active = c
         try {

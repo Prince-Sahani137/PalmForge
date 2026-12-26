@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class MessagingTest {
@@ -273,5 +274,89 @@ class MessagingTest {
         val out = redact("POST https://api.telegram.org/bot123456:ABCdef_ghi-jkl/method failed")
         assertFalse(out.contains("ABCdef"))
         assertTrue(out.contains("[redacted]") || out.contains("[secret]"))
+    }
+
+    @Test fun messagingRequiresPrivateSenderIdentity() {
+        val privateMsg = IncomingMessage(TG, "7", "7", "/status", chatType = "private")
+        val groupFromPaired = IncomingMessage(TG, "-100123", "7", "/status", chatType = "supergroup")
+        val groupFromOther = IncomingMessage(TG, "-100123", "8", "/status", chatType = "group")
+        val waPrivate = IncomingMessage(WA, "15551234", "15551234", "hi")
+        assertTrue(MessagingAccess.isPrivateChat(privateMsg))
+        assertTrue(MessagingAccess.isAuthorized(privateMsg, setOf("7")))
+        assertFalse(MessagingAccess.isAuthorized(privateMsg, setOf("8")))
+        // A group chat ID is never an identity; even a paired sender cannot run commands in a group.
+        assertFalse(MessagingAccess.isPrivateChat(groupFromPaired))
+        assertFalse(MessagingAccess.isAuthorized(groupFromPaired, setOf("7", "-100123")))
+        assertFalse(MessagingAccess.canRunCommand(groupFromPaired, setOf("7"), "/connect"))
+        assertFalse(MessagingAccess.isAuthorized(groupFromOther, setOf("-100123")))
+        assertTrue(MessagingAccess.canPair(privateMsg))
+        assertFalse(MessagingAccess.canPair(groupFromPaired))
+        assertTrue(MessagingAccess.isAuthorized(waPrivate, setOf("15551234")))
+        assertFalse(MessagingAccess.isPrivateChat(waPrivate.copy(chatId = "other", senderId = "15551234")))
+        // Sensitive commands are explicitly private-chat only.
+        for (c in listOf("/connect", "/disconnect", "/remember", "/memory", "/forget", "/phone")) {
+            assertTrue(c in MessagingAccess.SENSITIVE_COMMANDS)
+            assertFalse(MessagingAccess.canRunCommand(groupFromPaired, setOf("7"), c))
+            assertTrue(MessagingAccess.canRunCommand(privateMsg, setOf("7"), c))
+        }
+    }
+
+    @Test fun telegramParserCapturesChatTypeAndRequiresSender() {
+        val body = """{"ok":true,"result":[
+          {"update_id":1,"message":{"message_id":1,"from":{"id":7,"is_bot":false},"chat":{"id":7,"type":"private"},"text":"hi"}},
+          {"update_id":2,"message":{"message_id":2,"from":{"id":7,"is_bot":false},"chat":{"id":-1001,"type":"supergroup"},"text":"hi"}},
+          {"update_id":3,"message":{"message_id":3,"chat":{"id":7,"type":"private"},"text":"no from"}}
+        ]}"""
+        val list = parseTelegramUpdates(body)
+        assertEquals(2, list.size)
+        assertEquals("private", list[0].chatType)
+        assertTrue(MessagingAccess.isPrivateChat(list[0]))
+        assertEquals("supergroup", list[1].chatType)
+        assertFalse(MessagingAccess.isPrivateChat(list[1]))
+        assertFalse(MessagingAccess.isAuthorized(list[1], setOf("7", "-1001")))
+        val cb = """{"ok":true,"result":[{"update_id":4,"callback_query":{"id":"c","from":{"id":7},"message":{"message_id":2,"chat":{"id":-1001,"type":"group"}},"data":"mm:home"}}]}"""
+        val parsed = parseTelegramUpdates(cb).single()
+        assertFalse(MessagingAccess.isPrivateChat(parsed))
+    }
+
+    @Test fun pairingAttemptsAreRateLimitedAndCooldown() {
+        var now = 1_000_000L
+        val limiter = PairingRateLimiter(clock = { now }, maxPerPeer = 3, maxGlobal = 5, windowMs = 10_000, cooldownMs = 2_000)
+        repeat(3) {
+            assertTrue(limiter.allow(TG, "7"))
+            limiter.recordFailure(TG, "7")
+        }
+        assertFalse(limiter.allow(TG, "7"))
+        now += 2_001 // cooldown passed but failures are still inside the window
+        assertFalse(limiter.allow(TG, "7"))
+        now += 8_000 // window cleared
+        assertTrue(limiter.allow(TG, "7"))
+        limiter.recordSuccess(TG, "7")
+        assertTrue(limiter.allow(TG, "7"))
+        // Global limiter also stops flooding from many new sender IDs.
+        repeat(5) { i -> assertTrue(limiter.allow(WA, "1000$i")); limiter.recordFailure(WA, "1000$i") }
+        assertFalse(limiter.allow(WA, "99999"))
+    }
+
+    @Test fun pairingCodesExpireAndRejectReuseOrWrongInput() {
+        assertTrue(pairCodeMatches("ABCD1234", 2_000, false, "abcd1234", 1_999))
+        assertTrue(pairCodeMatches("ABCD1234", 2_000, false, " ABCD1234 ", 1_000))
+        assertFalse(pairCodeMatches("ABCD1234", 2_000, false, "abcd1234", 2_000))
+        assertFalse(pairCodeMatches("ABCD1234", 2_000, true, "abcd1234", 1_000))
+        assertFalse(pairCodeMatches("ABCD1234", 2_000, false, "WRONG123", 1_000))
+        assertFalse(pairCodeMatches(null, 2_000, false, "abcd1234", 1_000))
+        assertFalse(pairCodeMatches("ABCD1234", 2_000, false, "", 1_000))
+    }
+
+    @Test fun relayInboxUsesHeaderNotQuerySecret() {
+        val url = relayInboxUrl("https://relay.example/palm", 42, 15).toString()
+        assertEquals("https://relay.example/palm/inbox?after=42&wait=15", url)
+        assertFalse(url.contains("secret"))
+        assertThrows(IllegalArgumentException::class.java) { relayInboxUrl("http://relay.example", 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { relayInboxUrl("https://user:pass@relay.example", 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { relayInboxUrl("https://relay.example?secret=x", 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { WhatsAppRelay("http://relay.example", "s3cret") }
+        assertThrows(IllegalArgumentException::class.java) { WhatsAppRelay("https://relay.example", " ") }
+        WhatsAppRelay("https://relay.example", "s3cret") // construction validates URL/secret without network
     }
 }

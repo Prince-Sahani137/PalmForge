@@ -28,8 +28,8 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 | 1 | P0 | Approvals | `ChatModel` had one mutable `pending` slot and one global `permissionWaiter`; a second request overwrote the first, a late approval could resume the wrong waiter, and `approvePending` ran the stored closure without proving it still matched the displayed request. | Unique immutable IDs, per-request queue, atomic one-time claim, expiry, cancellation, session/operation binding, recheck before execution, per-call waiters. | FIXED AND TESTED (Stage 1) |
 | 2 | P0 | Shell risk | `ShellRisk` missed many dangerous forms: `find -delete/-exec`, destructive Git options, many package-manager mutations, wrappers (`env`/`timeout`), redirections to sensitive paths, shell nesting and malformed syntax. | Conservative syntax-aware lexer/parser with recursive `-c` handling, dangerous option maps, path checks, unknown syntax HIGH. | FIXED AND TESTED (Stage 1) |
 | 3 | P0 | Approval UI | The dialog showed only a label (often truncated to 120 chars in `projectOp`) and did not show full command, cwd, target resources or risk explanation; an approval could hide trailing dangerous arguments. | Show complete command/args, cwd, exact target/resources, requester/session, risk reason; expandable details. | PLANNED (Stage 4) |
-| 4 | P0 | WhatsApp relay | Relay accepted unsigned webhooks when `WHATSAPP_APP_SECRET` was unset, compared signatures non-constantly, accepted secrets in query strings, and lacked replay/body-size validation. | Fail closed without app secret, raw-body HMAC-SHA256 constant-time verification, replay protection, limits, auth headers, validation and tests. | PLANNED (Stage 2) |
-| 5 | P0 | Telegram/WhatsApp auth | Pairing/authorization needs per-sender IDs, private-chat restrictions for sensitive commands, expiring single-use pairing challenges and per-command revalidation. | Explicit sender authorization, private-chat gate, rate limits/cooldowns, expiry and revalidation on every sensitive command with tests. | PLANNED (Stage 2) |
+| 4 | P0 | WhatsApp relay | Relay accepted unsigned webhooks when `WHATSAPP_APP_SECRET` was unset, compared signatures non-constantly, accepted secrets in query strings, and lacked replay/body-size validation. | Fail closed without app secret, raw-body HMAC-SHA256 constant-time verification, replay protection, limits, auth headers, validation and tests. | FIXED AND TESTED (Stage 2) |
+| 5 | P0 | Telegram/WhatsApp auth | Pairing/authorization needs per-sender IDs, private-chat restrictions for sensitive commands, expiring single-use pairing challenges and per-command revalidation. | Explicit sender authorization, private-chat gate, rate limits/cooldowns, expiry and revalidation on every sensitive command with tests. | FIXED AND TESTED (Stage 2) |
 | 6 | P0 | MCP | Tool schema validation and authorization relied on remote `readOnlyHint` and did not detect schema/identity changes or recheck permission before the network call; audit/logging needed stronger credential redaction and response/time limits. | Strict local schema validator, fail-closed risk classification, permission bound to server+tool, schema fingerprint change forces reauth, pre-call recheck, URL/size/timeout/output handling and tests. | PLANNED (Stage 3) |
 | 7 | P1 | ZIP/import | `project.sh importzip` used `unzip -qo` directly into the project directory without validating paths, symlinks, entry sizes/counts, nesting, or preventing overwrite. | Validate every entry, block traversal/absolute/symlink/duplicates/oversized/bombs, stage in isolated dir, check final paths, atomic promotion, cleanup and archive tests. | PLANNED (Stage 4) |
 | 8 | P1 | Credentials | `redact()` covers a few patterns but not all query parameters, headers, JSON fields, URL credentials or exception paths; audit/log review across providers, relay, Git and MCP needed. | Central redaction for query/URL/header/token forms, no secrets in argv/logs/audit/exception text, tests. | PLANNED (Stage 5) |
@@ -63,4 +63,41 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 
 ### Verification
 - `./gradlew --offline testDebugUnitTest` — passed (see stage commit).
+- `./gradlew --offline assembleDebug` — passed.
+
+## Stage 2 — WhatsApp relay and Telegram/WhatsApp authorization
+
+### Changes
+- `relay/whatsapp-relay.js`: fails closed (`503`) if `WHATSAPP_APP_SECRET` is missing; verifies
+  `X-Hub-Signature-256` over the exact raw byte body with constant-time comparison; requires
+  POST + `application/json`; enforces 1 MiB body, entry/change/message counts, sender/id/type
+  validation and 4096-char text limit; deduplicates message IDs in a bounded 10-minute seen set;
+  rate-limits webhook and inbox requests; removes query-string secrets from `/inbox` and requires
+  `Authorization: Bearer RELAY_SECRET`; constant-time verify-token check; 404/405 handling; no
+  logging of secrets or message content. `docs/MESSAGING.md` and `wrangler.toml` updated.
+- `Messaging.kt`: `IncomingMessage.chatType`; Telegram parser requires sender `from`, records
+  `chat.type`, and callback sender IDs. Added `MessagingAccess` (sender identity, private-chat
+  required, sensitive-command set), `PairingRateLimiter` (per-sender/global windows + cooldown),
+  `pairCodeMatches` used by `Store.consumePairCode` (unused, unexpired, matching code), and
+  `relayInboxUrl` (HTTPS, no userinfo/query/fragment; secret only in Authorization header).
+- `MainActivity.kt` / `Messaging.kt`: group/channel messages are never authorized or paired;
+  pairing and all commands require a private chat and the sender ID in the allowlist; auth is
+  rechecked immediately before every command and callback; pairing attempts are rate-limited;
+  relay polling sends `Authorization: Bearer` with no secret in the URL.
+- `Data.kt`: `consumePairCode` verifies stored code/expiry/used with the pure helper before the
+  atomic conditional update.
+
+### Tests added
+- `relay/whatsapp-relay.test.mjs` (9 Node tests): valid raw-body signature, missing/wrong/modified
+  signature, missing app secret fail-closed, method/content-type/malformed/oversized payloads,
+  malformed shapes, replay dedupe, inbox header auth + query-secret rejection, rate limiting and
+  verify handshake.
+- `MessagingTest`: private sender identity, group chat ID never identity, paired sender still
+  rejected in groups, sensitive commands private-only, Telegram chat type parsing and missing
+  sender rejection, pairing rate limit/cooldown/global cap, pairing code expiry/reuse/wrong input,
+  relay URL rejects credentials/query/http and URL never contains secret.
+
+### Verification
+- `node --test relay/whatsapp-relay.test.mjs` — 9 passed.
+- `./gradlew --offline testDebugUnitTest` — passed.
 - `./gradlew --offline assembleDebug` — passed.

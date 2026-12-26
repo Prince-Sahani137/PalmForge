@@ -634,10 +634,12 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
     fun consumePairCode(channel: String, code: String, now: Long = System.currentTimeMillis()): Boolean {
         val clean = code.trim().uppercase()
         if (clean.isEmpty()) return false
-        val rows = writableDatabase.compileStatement("SELECT COUNT(*) FROM messaging_pair_codes WHERE channel = ? AND code = ? AND used = 0 AND expires > ?").use { st ->
-            st.bindString(1, channel); st.bindString(2, clean); st.bindLong(3, now); st.simpleQueryForLong()
+        var valid = false
+        readableDatabase.rawQuery("SELECT code, expires, used FROM messaging_pair_codes WHERE channel = ? AND code = ? ORDER BY id DESC LIMIT 1",
+            arrayOf(channel, clean)).use { c ->
+            if (c.moveToFirst()) valid = pairCodeMatches(c.getString(0), c.getLong(1), c.getInt(2) != 0, clean, now)
         }
-        if (rows == 0L) return false
+        if (!valid) return false
         val updated = writableDatabase.compileStatement("UPDATE messaging_pair_codes SET used = 1 WHERE channel = ? AND code = ? AND used = 0 AND expires > ?").use { st ->
             st.bindString(1, channel); st.bindString(2, clean); st.bindLong(3, now); st.executeUpdateDelete()
         }

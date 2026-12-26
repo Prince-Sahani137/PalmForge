@@ -70,6 +70,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private var telegramApi: TelegramApi? = null
     private var whatsappRelay: WhatsAppRelay? = null
     private val unknownReplies = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val pairingLimiter = PairingRateLimiter()
 
     init {
         jobs.interruptRunning()
@@ -842,6 +843,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun pairedSenderIds(channel: String): Set<String> = store.peers(channel).map { it.peerId }.toSet()
+
+    /** Re-checks the individual sender (never a group chat ID) and enforces private-chat only. */
+    private fun authorizedSender(msg: IncomingMessage): Boolean =
+        MessagingAccess.isAuthorized(msg, pairedSenderIds(msg.channel))
+
     private suspend fun handleIncoming(
         msg: IncomingMessage,
         send: (String, GatewayReply) -> Unit,
@@ -850,20 +857,42 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     ) {
         val channel = msg.channel
         val text = msg.text.trim()
-        if (!store.isPeerAllowed(channel, msg.chatId)) {
+        if (!MessagingAccess.isPrivateChat(msg)) {
+            val cmd = messagingCommand(text)
+            val key = "$channel:${msg.chatId}:${msg.senderId}"
+            val now = System.currentTimeMillis()
+            if (cmd?.first == "/pair" && now - (unknownReplies[key] ?: 0L) > 5 * 60_000L) {
+                unknownReplies[key] = now
+                runCatching { send(msg.chatId, GatewayReply("Pairing only works in a private chat with this bot. Group chats and channels are not accepted.")) }
+            }
+            store.audit("", "messaging.blocked", "$channel non-private message from sender ${msg.senderId} in chat ${msg.chatId}")
+            return
+        }
+        if (!authorizedSender(msg)) {
             val cmd = messagingCommand(text)
             if (cmd?.first == "/pair") {
+                if (!MessagingAccess.canPair(msg)) {
+                    store.audit("", "messaging.pairfail", "$channel pairing refused outside a private chat")
+                    return
+                }
+                if (!pairingLimiter.allow(channel, msg.senderId)) {
+                    store.audit("", "messaging.pairfail", "$channel pairing rate-limited for sender ${msg.senderId}")
+                    runCatching { send(msg.chatId, GatewayReply("Too many pairing attempts. Wait a few minutes before trying again.")) }
+                    return
+                }
                 val ok = store.consumePairCode(channel, cmd.second)
                 if (ok) {
+                    pairingLimiter.recordSuccess(channel, msg.senderId)
                     val now = System.currentTimeMillis()
-                    store.allowPeer(channel, msg.chatId, msg.senderName.ifEmpty { msg.senderId })
-                    // Reuse an existing conversation when the same peer pairs again; otherwise start fresh.
-                    val conv = store.linkFor(channel, msg.chatId)?.conversationId ?: newGatewayConversation(channel, msg.chatId)
-                    store.saveLink(MessagingLink(channel, msg.chatId, conv, projectId, now, now))
+                    store.allowPeer(channel, msg.senderId, msg.senderName.ifEmpty { msg.senderId })
+                    // Reuse an existing conversation when the same sender pairs again; otherwise start fresh.
+                    val conv = store.linkFor(channel, msg.senderId)?.conversationId ?: newGatewayConversation(channel, msg.senderId)
+                    store.saveLink(MessagingLink(channel, msg.senderId, conv, projectId, now, now))
                     refreshMessaging()
-                    store.audit(projectId, "messaging.pair", "$channel paired with ${msg.chatId}")
+                    store.audit(projectId, "messaging.pair", "$channel paired with sender ${msg.senderId}")
                 } else {
-                    store.audit("", "messaging.pairfail", "$channel rejected pairing from ${msg.chatId}")
+                    pairingLimiter.recordFailure(channel, msg.senderId)
+                    store.audit("", "messaging.pairfail", "$channel rejected pairing from sender ${msg.senderId}")
                 }
                 runCatching { send(msg.chatId, GatewayReply(pairingReply(ok, false))) }
             } else {
@@ -873,12 +902,13 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     unknownReplies[key] = now
                     runCatching { send(msg.chatId, GatewayReply(PRIVATE_BOT_REPLY)) }
                 }
-                store.audit("", "messaging.blocked", "$channel message from unpaired ${msg.chatId}")
+                store.audit("", "messaging.blocked", "$channel message from unpaired sender ${msg.senderId}")
             }
             return
         }
         // Inline button taps from the /models and /keys menus edit the same message.
         if (msg.callbackData.isNotEmpty()) {
+            if (!authorizedSender(msg)) return
             val reply = gatewayCallback(channel, msg)
             if (msg.callbackId.isNotEmpty()) runCatching { ack(msg.callbackId, reply) }
             if (reply.text.isNotEmpty()) {
@@ -892,6 +922,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         val cmd = messagingCommand(text)
         if (cmd != null) {
+            // Revalidate immediately before running each command.
+            if (!MessagingAccess.canRunCommand(msg, pairedSenderIds(channel), cmd.first)) {
+                store.audit("", "messaging.blocked", "$channel unauthorized command ${cmd.first} from sender ${msg.senderId}")
+                deliver(msg, GatewayReply("Not authorized. Pair this sender in a private chat first."), send)
+                return
+            }
             val reply = gatewayCommand(channel, msg, cmd)
             deliver(msg, reply, send)
             return
@@ -900,6 +936,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             runCatching { send(msg.chatId, GatewayReply("Only text messages are supported.")) }
             return
         }
+        if (!authorizedSender(msg)) return
         store.audit(projectId, "messaging.in", "$channel message from ${msg.chatId}")
         deliver(msg, gatewayReply(channel, msg), send)
     }
@@ -928,6 +965,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     /** Runs a slash command from a paired chat and returns the reply (text plus optional buttons). */
     private suspend fun gatewayCommand(channel: String, msg: IncomingMessage, cmd: Pair<String, String>): GatewayReply {
+        // Pairing/authorization is rechecked inside the command as well as in the dispatcher.
+        if (!MessagingAccess.canRunCommand(msg, pairedSenderIds(channel), cmd.first)) {
+            store.audit("", "messaging.blocked", "$channel unauthorized command ${cmd.first} from sender ${msg.senderId}")
+            return GatewayReply("Not authorized. Pair this sender in a private chat first.")
+        }
         val arg = cmd.second
         val link = store.linkFor(channel, msg.chatId)
         val conv = link?.conversationId.orEmpty()

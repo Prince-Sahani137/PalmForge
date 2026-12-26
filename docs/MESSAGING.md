@@ -6,10 +6,25 @@ appear in the chat sidebar and can be moved into a project from the Messaging sc
 
 ## Security model
 
-- **Deny by default.** Only paired peers are answered. Unpaired chats get at most one reply per
-  five minutes pointing to `/pair`; everything else is ignored and recorded as `messaging.blocked`.
+- **Deny by default.** Only paired individual senders are answered. The sender ID is the
+  identity; a group chat ID is never treated as an identity. Group chats and channels are
+  rejected, and pairing only works in a private chat. Unpaired private chats get at most one
+  reply per five minutes pointing to `/pair`; everything else is ignored and recorded as
+  `messaging.blocked`.
 - **Pairing.** Create a one-use 8-character code in PalmForge (valid 10 minutes) and send
-  `/pair CODE` from the chat. Codes are stored in SQLite and marked used on the first match.
+  `/pair CODE` from a private chat with the bot. Codes are stored in SQLite, expire, and are
+  marked used atomically on the first match. Pairing attempts are rate-limited per sender and
+  globally with a cooldown; sender authorization is rechecked before every command and tool
+  action.
+- **Private-chat commands.** Sensitive commands (`/connect`, `/disconnect`, `/keys`, `/remember`,
+  `/memory`, `/forget`, `/phone`, `/startopencode`, `/stopopencode`, `/rename`) are restricted
+  to paired private chats.
+- **WhatsApp webhook.** The relay fails closed unless `WHATSAPP_APP_SECRET` is configured. It
+  verifies the HMAC-SHA256 `X-Hub-Signature-256` header over the exact raw body with a
+  constant-time comparison, rejects missing/invalid signatures, wrong methods/content types,
+  oversized or malformed payloads, deduplicates replayed message IDs, and applies rate limits.
+  The app authenticates to `/inbox` with an `Authorization: Bearer` header; secrets are never
+  put in query strings or logged.
 - **Revocation.** "Revoke" removes the peer and its conversation link immediately; "Revoke all"
   also clears pairing codes.
 - **Credentials.** Bot tokens, access tokens and the relay secret are encrypted in the Android
@@ -111,7 +126,7 @@ a small relay.
    npx wrangler deploy
    npx wrangler secret put RELAY_VERIFY_TOKEN # also paste into Meta's webhook Verify token
    npx wrangler secret put RELAY_SECRET       # paste into PalmForge as the relay secret
-   npx wrangler secret put WHATSAPP_APP_SECRET # optional: verifies X-Hub-Signature-256
+   npx wrangler secret put WHATSAPP_APP_SECRET # required: verifies X-Hub-Signature-256 (relay fails closed without it)
    ```
 3. In Meta's app dashboard, set the webhook URL to `https://<worker>/webhook`, subscribe to the
    `messages` field, and add your own number as a test recipient while the app is in test mode.
@@ -121,11 +136,12 @@ a small relay.
 
 Relay protocol (single-user, last 200 messages in KV):
 - `GET /webhook?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...` → echoes the challenge.
-- `POST /webhook` → verifies the signature when `WHATSAPP_APP_SECRET` is set, appends parsed
-  messages to KV.
-- `GET /inbox?secret=...&after=<seq>&wait=<seconds>` → returns `{ "messages": [...], "cursor": n }`.
-  The app stores the last `seq` as its cursor in preferences. KV is eventually consistent; a
-  duplicated delivery is ignored only if its `seq` is not newer than the cursor.
+- `POST /webhook` → requires a valid raw-body HMAC signature using `WHATSAPP_APP_SECRET`,
+  validates the payload and size limits, deduplicates message IDs, then appends to KV.
+- `GET /inbox?after=<seq>&wait=<seconds>` with `Authorization: Bearer <RELAY_SECRET>` → returns
+  `{ "messages": [...], "cursor": n }`. Query-string secrets are rejected. The app stores the
+  last `seq` as its cursor in preferences. KV is eventually consistent; the worker also keeps a
+  bounded recent-message-ID set for webhook replay deduplication.
 
 Without a relay URL the gateway runs in "sending only" mode: it can send replies but does not
 receive messages.
