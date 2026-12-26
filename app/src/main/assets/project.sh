@@ -8,6 +8,7 @@ need() { command -v "$1" >/dev/null || die "$1 is not installed. Run in Termux: 
 [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ && $slug != default ]] || die "Invalid project folder name."
 root="$HOME/projects"; dir="$root/$slug"; state="$HOME/.palmforge"
 mkdir -p "$root" "$state"
+chmod 700 "$state" 2>/dev/null || true
 export GIT_TERMINAL_PROMPT=0
 
 inside() { # resolve a path and refuse anything outside the project, symlinks included
@@ -27,11 +28,15 @@ git_auth() {
   printf '%s\n' '#!/bin/sh' 'case "$1" in *Username*) echo x-access-token ;; *) printf "%s\n" "$GIT_TOKEN" ;; esac' > "$ask"
   chmod 700 "$ask"
   export GIT_TOKEN="$PALMFORGE_INPUT" GIT_ASKPASS="$ask"
+  trap 'rm -f -- "$state/askpass.sh"' EXIT
 }
 
-clean_https() { # https:// only, and no username/password/token embedded in the address
+clean_https() { # https:// only, no whitespace, query/fragment or embedded username/password/token
   [[ $arg == https://* ]] || die "Use an https:// address."
-  [[ $arg =~ ^https://[^/@]+@ ]] && die "Do not put a username or token in the address. Save a GitHub token instead."
+  [[ $arg != *[[:space:]]* ]] || die "The address contains whitespace."
+  local rest=${arg#https://}
+  [[ $rest == *@* ]] && die "Do not put a username or token in the address. Save a GitHub token instead."
+  [[ $rest != *[?#]* ]] || die "Remove the query or fragment from the address."
   return 0
 }
 
@@ -56,7 +61,8 @@ importzip)
   old="$state/$slug-old.$$"
   cleanup() { [[ -n ${stage:-} ]] && rm -rf -- "$stage"; [[ -n ${old:-} ]] && rm -rf -- "$old"; rm -f -- "$archive"; }
   trap cleanup EXIT
-  printf '%s' "$PALMFORGE_INPUT" | base64 -d > "$archive" || die "Could not read the archive."
+  ( umask 077; printf '%s' "$PALMFORGE_INPUT" | base64 -d > "$archive" ) || die "Could not read the archive."
+  chmod 600 "$archive"
   # Validate the central directory listing first: only regular files/directories, bounded sizes,
   # bounded total expansion, bounded count and no suspicious compression ratio.
   if ! unzip -Z -l "$archive" 2>/dev/null | awk '
@@ -109,7 +115,8 @@ importzip)
       }
     }
     END { if (bad) exit 2 }' >/dev/null; then die "Unsafe archive paths."; fi
-  mkdir -p "$stage" || die "Could not create a staging folder."
+  ( umask 077; mkdir -p "$stage" ) || die "Could not create a staging folder."
+  chmod 700 "$stage"
   if ! unzip -qq "$archive" -d "$stage" >/dev/null 2>&1; then die "Could not unpack the archive."; fi
   # Verify extracted tree: regular files/directories only, inside the staging directory, bounded.
   if [[ -n $(find "$stage" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null) ]]; then die "Archive contains symlinks or special files."; fi

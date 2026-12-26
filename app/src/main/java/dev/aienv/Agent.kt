@@ -44,7 +44,7 @@ class ServerExit : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.getIntExtra("run", 0) != Agent.run) return // an older server we replaced
         val r = intent.getBundleExtra("result")
-        Agent.exit = "Server stopped. " + r?.getString("errmsg").orEmpty() + r?.getString("stdout").orEmpty().takeLast(500)
+        Agent.exit = redact("Server stopped. " + r?.getString("errmsg").orEmpty() + r?.getString("stdout").orEmpty().takeLast(500))
         Agent.ready = false
     }
 }
@@ -105,7 +105,7 @@ object Agent {
             delay(2_000)
             check(exit.isEmpty()) { exit }
             val health = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { JSONObject(call("/api/info")) }.onFailure { last = it.message.orEmpty() }.getOrNull()
+                runCatching { JSONObject(call("/api/info")) }.onFailure { last = redact(it.message.orEmpty()) }.getOrNull()
             }
             if (health != null) {
                 val v = health.optString("version")
@@ -264,7 +264,7 @@ object Agent {
             m.optJSONObject("error")?.let { errors += "Error: " + it.optString("message", it.toString()) }
         }
         // A missing diff must not lose the reply.
-        val diff = runCatching { changes(id) }.getOrElse { "Could not load file changes: ${it.message}" }
+        val diff = runCatching { changes(id) }.getOrElse { "Could not load file changes: ${redact(it.message ?: "unknown error")}" }
         val reply = (listOf(done.render()) + errors).filter { it.isNotBlank() }.joinToString("\n\n")
         return listOf(reply.ifBlank { "No readable reply. Raw: " + found.toString().take(800) }, diff)
             .filter { it.isNotBlank() }.joinToString("\n\n")

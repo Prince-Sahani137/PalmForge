@@ -69,7 +69,7 @@ private fun install(context: Context) {
     InstallState.text = runCatching {
         checkNotNull(context.startService(run)) { "Termux was not found." }
         "Installing in the background. This can take several minutes."
-    }.getOrElse { "Could not start Termux: ${it.message}" }
+    }.getOrElse { "Could not start Termux: ${redact(it.message ?: "unknown error")}" }
 }
 
 @Composable

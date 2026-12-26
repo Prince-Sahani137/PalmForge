@@ -354,9 +354,10 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
     fun renameProject(id: String, name: String) =
         writableDatabase.execSQL("UPDATE projects SET name = ? WHERE id = ?", arrayOf(name, id))
 
+    /** Audit details are redacted centrally so no caller can accidentally persist a credential. */
     fun audit(projectId: String, action: String, detail: String) =
         writableDatabase.execSQL("INSERT INTO audit(project_id, action, detail, created) VALUES(?, ?, ?, ?)",
-            arrayOf<Any>(projectId, action, detail.take(500), System.currentTimeMillis()))
+            arrayOf<Any>(projectId, action, redact(detail).take(500), System.currentTimeMillis()))
 
     fun auditLog(projectId: String): List<Pair<Long, String>> = readableDatabase
         .rawQuery("SELECT created, action, detail FROM audit WHERE project_id = ? ORDER BY id DESC LIMIT 100", arrayOf(projectId)).use { c ->

@@ -13,10 +13,14 @@ data class ToolCall(val id: String, val name: String, val arguments: String)
 
 /** OpenAI-compatible adapter. All calls block, so run them off the main thread. */
 class Provider(private val base: String, private val key: String) {
+    init {
+        validateProviderBase(base)?.let { throw IllegalArgumentException(it) }
+    }
+
     @Volatile private var active: HttpURLConnection? = null
 
     private fun open(path: String): HttpURLConnection {
-        require(base.startsWith("https://")) { "Base URL must start with https://" }
+        validateProviderBase(base)?.let { throw IllegalArgumentException(it) }
         return (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false // never forward the key elsewhere
             connectTimeout = 15_000
@@ -31,7 +35,7 @@ class Provider(private val base: String, private val key: String) {
         error(when (code) {
             401, 403 -> "The provider rejected the API key ($code)."
             429 -> "Rate limit or quota reached (429). Try later or pick another model."
-            else -> "Provider error $code: " + (errorStream?.bufferedReader()?.readText()?.let { if (key.isEmpty()) it else it.replace(key, "[key]") }?.take(300) ?: "")
+            else -> "Provider error $code: " + redact(errorStream?.bufferedReader()?.readText()?.let { if (key.isEmpty()) it else it.replace(key, "[key]") } ?: "")
         })
     }
 

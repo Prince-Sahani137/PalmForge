@@ -154,5 +154,8 @@ class ApprovalTest {
         assertTrue(apk.riskExplanation().contains("APK installer"))
         val imported = PermissionRequest(app = AppId.CHAT, category = "workspace.import", target = "import into ~/projects/demo", risk = RiskLevel.HIGH, cwd = "~/projects/demo")
         assertTrue(imported.riskExplanation().contains("overwrite"))
+        val exported = PermissionRequest(app = AppId.CHAT, category = "project.export", target = "export demo to Downloads", risk = RiskLevel.MEDIUM, cwd = "~/projects/demo")
+        assertTrue(exported.riskExplanation().contains("Downloads"))
+        assertTrue(exported.riskExplanation().contains("secrets"))
     }
 }

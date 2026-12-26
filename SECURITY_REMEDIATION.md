@@ -32,8 +32,8 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 | 5 | P0 | Telegram/WhatsApp auth | Pairing/authorization needs per-sender IDs, private-chat restrictions for sensitive commands, expiring single-use pairing challenges and per-command revalidation. | Explicit sender authorization, private-chat gate, rate limits/cooldowns, expiry and revalidation on every sensitive command with tests. | FIXED AND TESTED (Stage 2) |
 | 6 | P0 | MCP | Tool schema validation and authorization relied on remote `readOnlyHint` and did not detect schema/identity changes or recheck permission before the network call; audit/logging needed stronger credential redaction and response/time limits. | Strict local schema validator, fail-closed risk classification, permission bound to server+tool, schema fingerprint change forces reauth, pre-call recheck, URL/size/timeout/output handling and tests. | FIXED AND TESTED (Stage 3) |
 | 7 | P1 | ZIP/import | `project.sh importzip` used `unzip -qo` directly into the project directory without validating paths, symlinks, entry sizes/counts, nesting, or preventing overwrite. | Validate every entry, block traversal/absolute/symlink/duplicates/oversized/bombs, stage in isolated dir, check final paths, atomic promotion, cleanup and archive tests. | FIXED AND TESTED (Stage 4) |
-| 8 | P1 | Credentials | `redact()` covers a few patterns but not all query parameters, headers, JSON fields, URL credentials or exception paths; audit/log review across providers, relay, Git and MCP needed. | Central redaction for query/URL/header/token forms, no secrets in argv/logs/audit/exception text, tests. | PLANNED (Stage 5) |
-| 9 | P1 | CI/release | Workflow used mutable action tags, combined build/test/signing in one job with signing secrets exposed to that job, and did not explicitly separate validation from signing or inspect artifacts. | Pin third-party actions to commit SHAs, least-privilege permissions, separate validation and signing jobs, signing only on trusted refs, artifact checks, no secret output. | PLANNED (Stage 5) |
+| 8 | P1 | Credentials | `redact()` covers a few patterns but not all query parameters, headers, JSON fields, URL credentials or exception paths; audit/log review across providers, relay, Git and MCP needed. | Central redaction for query/URL/header/token forms, no secrets in argv/logs/audit/exception text, tests. | FIXED AND TESTED (Stage 5) |
+| 9 | P1 | CI/release | Workflow used mutable action tags, combined build/test/signing in one job with signing secrets exposed to that job, and did not explicitly separate validation from signing or inspect artifacts. | Pin third-party actions to commit SHAs, least-privilege permissions, separate validation and signing jobs, signing only on trusted refs, artifact checks, no secret output. | FIXED AND TESTED (Stage 5) |
 | 10 | P1 | Android hardening | Release config had `lint { checkReleaseBuilds = false }`; manifest/backup/network security/exported components and WebView/FileProvider hardening need review. | Review R8/lint/manifest/backup/network config/exports/WebView/FileProvider, enable safe hardening without breaking OpenCode/Termux, document changes. | PLANNED (Stage 6) |
 
 ## Stage 1 — approvals and shell execution
@@ -206,3 +206,69 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 ### Verification
 - `./gradlew --offline testDebugUnitTest` — passed.
 - `./gradlew --offline assembleDebug` — passed.
+
+## Stage 5 — credential handling and CI/release hardening
+
+### Changes
+- `Platform.kt`:
+  - `redact()` now covers Authorization/Proxy-Authorization and Cookie/Set-Cookie headers,
+    Bearer/Basic schemes, query parameters (token/access_token/key/api_key/secret/password/sig/
+    signature/auth/code), assignment/JSON/form fields, URL userinfo credentials, GitHub classic
+    and fine-grained tokens, `sk-` API keys, Telegram bot tokens, JWTs and PEM private keys;
+    output stays bounded to 500 characters.
+  - `validateProviderBase()` requires HTTPS, a host, no userinfo credentials, no query/fragment
+    and no whitespace/control characters.
+- `Provider.kt`: validates the base URL on construction and on every request (fails before any
+  credential is sent), redacts provider error bodies with the central helper while still
+  replacing the saved key if echoed.
+- `Data.kt`: `Store.audit()` redacts every detail centrally before truncating/persisting, so all
+  audit call sites are protected. Existing credential storage remains AES-GCM with a
+  non-exportable Android Keystore key; legacy plaintext keys are migrated and removed, and
+  corrupt/unreadable vault entries are dropped.
+- `MainActivity.kt`: user-visible exception notices and provider connection errors are redacted;
+  `project.export` now asks for explicit approval (it copies the whole project, potentially
+  including local secrets, to Downloads) with a category-specific explanation; write-path audit
+  labels are redacted too.
+- `Agent.kt` / `OpenCode.kt`: server-exit and connection errors are redacted. Provider keys and
+  MCP tokens still reach OpenCode and Git only via stdin/environment (never argv or `opencode.json`
+  values; the config uses `{env:...}` references).
+- `project.sh`: state directory is `chmod 700`; import archive is created under `umask 077` and
+  chmod 600; ZIP staging directory is created under `umask 077` and chmod 700; the Git askpass
+  helper is removed on exit via `trap`; Git URLs reject embedded userinfo, whitespace, queries and
+  fragments.
+- `AndroidManifest.xml` + `res/xml/backup_rules.xml` + `res/xml/data_extraction_rules.xml`:
+  alongside `allowBackup=false`, all backup/device-transfer domains (root/file/database/sharedpref/
+  external) are explicitly excluded so encrypted vault blobs, chat history and settings are not
+  exported by Android backup/transfer.
+- `.github/workflows/android-apk.yml`:
+  - All third-party actions pinned to full commit SHAs with version comments
+    (`checkout` v4.4.0, `setup-java` v4.9.1, `setup-gradle` v4.4.3, `upload-artifact` v4.6.2,
+    `download-artifact` v4.3.0); `persist-credentials: false` on checkouts; explicit per-job read
+    permissions and timeouts; `contents: write` only in the release job.
+  - Separate `validate` job (tests + debug APK, no secrets, runs on PR/push/dispatch) from `sign`
+    job (only trusted `main`/`master`/version-tag pushes; secrets scoped per step, never at job or
+    workflow level, PRs never receive signing secrets). Version tags fail if signing secrets are
+    missing.
+  - Signing material is decoded with `umask 077` to `$RUNNER_TEMP`, chmod 600, and removed in an
+    `always()` cleanup step; no secret values are echoed or passed in argv. Release APK is
+    verified with `apksigner`, `aapt2 dump badging` checks the package and non-debuggable status,
+    and a checksum is generated; `release` job only downloads the signed artifact and attaches the
+    APK plus SHA-256 to the GitHub release.
+
+### Tests added
+- `CredentialTest`:
+  - `redactsQueryParametersHeadersJsonAndCredentialShapes`: query params, JSON fields, auth/cookie
+    headers, URL credentials, `ghp_`/`github_pat_`/`sk-` keys, Telegram bot tokens, JWTs, PEM private
+    keys, ordinary text preservation and 500-char output bound.
+  - `providerBaseRejectsCredentialsAndBadSchemes`: HTTPS/host/userinfo/query/fragment/whitespace
+    validation and `Provider` constructor rejection (no network).
+  - `projectScriptRejectsEmbeddedCredentialsAndQueryTokensInGitUrls`: runs the real
+    `project.sh` and confirms URLs with user:pass, bare `@`, query token and fragment are rejected
+    while a clean HTTPS URL succeeds (skipped if bash/git unavailable).
+- `ApprovalTest`: `project.export` explanation mentions Downloads and secrets.
+
+### Verification
+- `./gradlew --offline testDebugUnitTest` — passed.
+- `./gradlew --offline assembleDebug` — passed.
+- `.github/workflows/android-apk.yml` parsed with PyYAML.
+- `bash -n app/src/main/assets/project.sh` — passed.

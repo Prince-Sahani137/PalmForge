@@ -115,12 +115,37 @@ class PermissionEngine(private val store: Store) {
 /** Removes obvious secret values before writing to logs or the audit table. */
 fun redact(text: String): String {
     var s = text
-    s = s.replace(Regex("(?i)(token|password|passwd|secret|api[_-]?key|authorization)\\s*[=:]\\s*(?:bearer\\s+)?\\S+"), "$1=[secret]")
-    s = s.replace(Regex("(?i)bearer\\s+[A-Za-z0-9._-]+"), "Bearer [secret]")
+    // Authorization and Cookie headers often use a space-separated scheme or several cookies.
+    s = s.replace(Regex("(?i)\\b(authorization|proxy-authorization)(\\s*[:=]\\s*)(?:(?:bearer|basic)\\s+)?[^\\s,;]+"), "$1$2[secret]")
+    s = s.replace(Regex("(?i)\\b(cookie|set-cookie)\\s*:\\s*[^\\r\\n]+"), "$1: [secret]")
+    s = s.replace(Regex("(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+"), "$1 [secret]")
+    // Query strings, form fields, JSON keys and assignment-style logs.
+    s = s.replace(Regex("(?i)([?&](?:token|access_token|refresh_token|id_token|key|api_key|apikey|secret|client_secret|password|passwd|sig|signature|auth|code)=)[^&#\\s]+"), "$1[secret]")
+    s = s.replace(Regex("(?i)([\"']?(?:token|access_token|refresh_token|id_token|password|passwd|pwd|secret|client_secret|api[_-]?key|apikey|x-api-key|auth|signature|sig)[\"']?\\s*[:=]\\s*[\"']?)[^\"'\\s&,;}]+"), "$1[secret]")
+    // URL credentials (both https and other schemes).
+    s = s.replace(Regex("(?i)\\b(https?://)[^/@\\s]+@"), "$1[secret]@")
+    // Common credential shapes.
     s = s.replace(Regex("gh[pousr]_[A-Za-z0-9]{20,}"), "[secret]")
+    s = s.replace(Regex("github_pat_[A-Za-z0-9_]{20,}"), "[secret]")
+    s = s.replace(Regex("sk-[A-Za-z0-9_-]{16,}"), "[secret]")
     s = s.replace(Regex("bot\\d+:[A-Za-z0-9_-]{10,}"), "bot[redacted]")
-    s = s.replace(Regex("https://[^/@\\s]+:[^/@\\s]+@"), "https://[secret]@")
+    s = s.replace(Regex("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"), "[jwt]")
+    s = s.replace(Regex("(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"), "[private key]")
     return s.take(500)
+}
+
+/** Validates a provider base URL before any request or credential is attached. Pure for JVM tests. */
+fun validateProviderBase(base: String): String? {
+    if (base.isEmpty() || base.length > 2048) return "Base URL is empty or too long."
+    if (base != base.trim() || base.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) {
+        return "Base URL contains invalid characters."
+    }
+    val uri = runCatching { java.net.URI(base) }.getOrNull() ?: return "Invalid base URL."
+    if (!uri.scheme.equals("https", ignoreCase = true)) return "Base URL must start with https://"
+    if (uri.host.isNullOrBlank()) return "Base URL must include a host."
+    if (uri.userInfo != null) return "Base URL must not contain a username or password."
+    if (uri.query != null || uri.fragment != null) return "Base URL must not contain a query or fragment."
+    return null
 }
 
 // ---- Jobs ----

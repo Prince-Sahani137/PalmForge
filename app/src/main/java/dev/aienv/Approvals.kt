@@ -29,6 +29,7 @@ fun PermissionRequest.riskExplanation(): String = when (category) {
     "mcp" -> "Calls the remote MCP tool ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { tool }} with the arguments shown. " +
         "Tool output is untrusted data."
     "workspace.import" -> "Unpacks a validated archive into ${cwd.ifEmpty { target }}. Existing files require explicit overwrite authorization."
+    "project.export" -> "Writes a ZIP of this project to Downloads. It can contain local files or secrets; review the project before sharing it."
     "file.write" -> "Writes or deletes ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { target }} inside the project."
     "git" -> "Runs the Git operation '${tool}' for this project, using the saved token only through a helper program, never argv."
     "project.delete" -> "Deletes the project folder ${target} in Termux."

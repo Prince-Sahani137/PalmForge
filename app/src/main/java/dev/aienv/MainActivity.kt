@@ -338,7 +338,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         starting = false; failed = r.isFailure; serverProvider = if (r.isSuccess) id else ""
         RuntimeSupervisor.set(RuntimeComponent.OPENCODE, if (r.isSuccess) "Running" else "Error",
-            r.exceptionOrNull()?.message ?: "Folder: ~/projects/${project?.slug ?: "default"}")
+            redact(r.exceptionOrNull()?.message ?: "Folder: ~/projects/${project?.slug ?: "default"}"))
         return r
     }
 
@@ -347,7 +347,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (busy || starting) return
         notice = "Starting OpenCode…"
         viewModelScope.launch {
-            notice = startServer().exceptionOrNull()?.let { "OpenCode is not available: ${it.message}" } ?: ""
+            notice = startServer().exceptionOrNull()?.let { "OpenCode is not available: ${redact(it.message ?: "unknown error")}" } ?: ""
         }
     }
 
@@ -360,7 +360,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             RuntimeSupervisor.set(RuntimeComponent.OPENCODE, if (r.getOrDefault(false)) "Stopped" else "Error")
             notice = r.fold(
                 { if (it) "OpenCode server stopped." else "The server is still answering. Close it in Termux." },
-                { "Could not stop the server: ${it.message}" })
+                { "Could not stop the server: ${redact(it.message ?: "unknown error")}" })
         }
     }
 
@@ -380,14 +380,14 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 val started = startServer()
                 if (started.isFailure || stopped) {
                     busy = false
-                    notice = if (stopped) "Stopped." else "OpenCode did not start: ${started.exceptionOrNull()?.message} Check Setup, then send again."
+                    notice = if (stopped) "Stopped." else "OpenCode did not start: ${redact(started.exceptionOrNull()?.message ?: "unknown error")} Check Setup, then send again."
                     return@launch
                 }
                 notice = "OpenCode is working…"
             }
             val poller = launch(Dispatchers.IO) { while (isActive) {
                     // Without this, a failed check looks like a task that hangs with no approval card.
-                    runCatching { Agent.poll() }.onFailure { notice = "Could not check for approvals: ${it.message}" }
+                    runCatching { Agent.poll() }.onFailure { notice = "Could not check for approvals: ${redact(it.message ?: "unknown error")}" }
                     delay(1500)
                 }
             }
@@ -410,7 +410,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             partial = ""
             r.getOrNull()?.takeIf { it.isNotBlank() && !(stopped && it.startsWith("No readable reply")) }?.let { store.add(Message("assistant", it, "OpenCode")) }
             messages = store.all(); busy = false
-            notice = if (stopped) "Stopped." else r.exceptionOrNull()?.message ?: ""
+            notice = if (stopped) "Stopped." else redact(r.exceptionOrNull()?.message ?: "")
         }
         return true
     }
@@ -467,6 +467,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             "push", "pull", "clone", "remote" -> Triple("git", if (op == "push") RiskLevel.HIGH else RiskLevel.MEDIUM, "$op ${p.slug} ${arg.trim()}")
             "delete" -> Triple("project.delete", RiskLevel.HIGH, p.termuxPath)
             "importzip" -> Triple("workspace.import", RiskLevel.MEDIUM, "import into ${p.termuxPath}")
+            "export" -> Triple("project.export", RiskLevel.MEDIUM, "export ${p.slug} to Downloads")
             else -> Triple("project.read", RiskLevel.LOW, "$op ${p.slug}")
         }
         val app = if (agentSelected) AppId.OPENCODE else AppId.CHAT
@@ -475,6 +476,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val label = when (op) {
             "run" -> "Shell command in ${p.termuxPath}:\n$arg"
             "write" -> "Write file in ${p.termuxPath}:\n$arg"
+            "export" -> "Export ${p.slug} to Downloads as a ZIP"
             else -> "$op in ${p.termuxPath}:\n$arg"
         }
         requestPermission(req, label) { operate(p, op, arg) }
@@ -483,7 +485,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Runs one operation from project.sh in Termux as a recorded job. */
     fun operate(p: Project, op: String, arg: String = "", input: String? = null, onSuccess: () -> Unit = {}) {
         if (working) return
-        val shown = if (op == "write") arg.substringBefore('\n') else redact(arg)
+        val shown = if (op == "write") redact(arg.substringBefore('\n')) else redact(arg)
         working = true; result = OpResult(p.id, op, if (op == "write") arg.substringBefore('\n') else arg, true, "")
         if (op in LOGGED) store.audit(p.id, op, shown)
         val job = jobs.start("project.$op", "${p.name}: $op", p.id, shown)
@@ -629,7 +631,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             val r = withContext(Dispatchers.IO) { runCatching { McpRegistry.search(query) } }
             registryBusy = false
             r.onSuccess { registryResults = it; notice = "${it.size} server(s) found." }
-                .onFailure { notice = "Registry search failed: ${it.message}" }
+                .onFailure { notice = "Registry search failed: ${redact(it.message ?: "unknown error")}" }
         }
     }
 
@@ -1635,7 +1637,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 notice = "$name: ${list.size} models." +
                     if (id == "openrouter") " Key accepted." else " The key is confirmed by your first reply."
             }.onFailure {
-                val why = it.message ?: "could not connect."
+                val why = redact((it.message ?: "could not connect.").replace(k, "[key]"))
                 // A rejected key or a bad address is not saved. Anything else may be temporary or unsupported.
                 if (it is IllegalArgumentException || "rejected the API key" in why) notice = "$name: $why"
                 else {
@@ -1714,7 +1716,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             }
             if (reply.isNotEmpty()) store.add(Message("assistant", reply.toString(), used))
             messages = store.all(); partial = ""; busy = false
-            notice = if (stopped) "Stopped." else result.exceptionOrNull()?.message ?: notice
+            notice = if (stopped) "Stopped." else redact(result.exceptionOrNull()?.message ?: notice)
         }
         return true
     }
@@ -1738,7 +1740,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             if (ok) { store.add(Message("assistant", reply.toString(), COMPACT)); Agent.session = ""; prefs.edit().remove("session_${store.chat}").apply() }
             messages = store.all(); busy = false
             notice = if (ok) "Compacted. Only the summary and newer messages are sent now."
-                else if (stopped) "Stopped." else result.exceptionOrNull()?.message ?: "The model returned no summary."
+                else if (stopped) "Stopped." else redact(result.exceptionOrNull()?.message ?: "The model returned no summary.")
         }
     }
 
