@@ -24,17 +24,17 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 > **New here?** Start with [Install PalmForge in 5 minutes](#install-palmforge-in-5-minutes). You do **not** need a computer, and the basic chat features do **not** need Termux.
 
 <p align="center">
-  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="200">
-  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="200">
-  <img src="docs/assets/screenshots/providers.jpg" alt="Provider list with free and paid labels" width="200">
-  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="200">
-  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created a file after approval" width="200">
+  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="19%">
+  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="19%">
+  <img src="docs/assets/screenshots/providers.jpg" alt="Provider list with free and paid labels" width="19%">
+  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="19%">
+  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created a file after approval" width="19%">
   <br>
-  <img src="docs/assets/screenshots/projects.jpg" alt="Projects screen" width="200">
-  <img src="docs/assets/screenshots/integration.jpg" alt="Curated MCP servers" width="200">
-  <img src="docs/assets/screenshots/memory.jpg" alt="Persistent memory screen" width="200">
-  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="200">
-  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="200">
+  <img src="docs/assets/screenshots/projects.jpg" alt="Projects screen" width="19%">
+  <img src="docs/assets/screenshots/integration.jpg" alt="Curated MCP servers" width="19%">
+  <img src="docs/assets/screenshots/memory.jpg" alt="Persistent memory screen" width="19%">
+  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="19%">
+  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="19%">
 </p>
 <p align="center"><sub>Home · Free models · Providers · Approval prompt · File written<br>Projects · MCP servers · Memory · Telegram gateway · Phone stats</sub></p>
 
