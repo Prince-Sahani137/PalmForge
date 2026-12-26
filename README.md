@@ -26,13 +26,17 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 <p align="center">
   <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="200">
   <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="200">
+  <img src="docs/assets/screenshots/providers.jpg" alt="Provider list with free and paid labels" width="200">
   <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="200">
+  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created a file after approval" width="200">
   <br>
-  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created hi.txt after approval" width="200">
+  <img src="docs/assets/screenshots/projects.jpg" alt="Projects screen" width="200">
+  <img src="docs/assets/screenshots/integration.jpg" alt="Curated MCP servers" width="200">
+  <img src="docs/assets/screenshots/memory.jpg" alt="Persistent memory screen" width="200">
   <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="200">
   <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="200">
 </p>
-<p align="center"><sub>Chat · Free models · Agent approval prompt · File written · Telegram gateway · Phone stats</sub></p>
+<p align="center"><sub>Home · Free models · Providers · Approval prompt · File written<br>Projects · MCP servers · Memory · Telegram gateway · Phone stats</sub></p>
 
 ---
 
@@ -47,6 +51,9 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 | **Use phone tools safely** | Device mode shows what your phone can do, can open apps or an APK installer, and asks permission before anything sensitive. | No |
 | **Let AI help with code** | OpenCode Agent can read files, edit code and run commands inside a project folder, with your approval for each action. | **Yes** |
 | **Manage projects** | Create projects, link a folder, edit files, run build/test presets and use Git. | **Yes** |
+| **Edit code on your phone** | Built-in editor with tabs, syntax highlighting, undo/redo and find and replace. | **Yes** |
+| **Work with GitHub** | Clone, commit, pull and push from the Projects screen. The optional GitHub MCP server adds issues and pull requests. | **Yes** (Git) |
+| **Roll back changes** | Take a project snapshot, compare snapshots and restore one. | **Yes** |
 | **Connect extra tools** | The MCP Marketplace adds remote tool servers so the AI can use more services. | Optional |
 | **Chat from WhatsApp** | Send replies with WhatsApp Cloud API; receiving messages needs a small relay (advanced). | No |
 
@@ -199,10 +206,21 @@ The **Projects** screen keeps coding work organised in folders under `~/projects
 - **Sync** changes between your phone folder and Termux, with conflict checks.
 - **Git:** connect a GitHub token in Settings, then clone, pull, push and manage branches/remotes. The token is kept in the encrypted vault and never put in a URL or command line.
 
+- **Run tests and builds** from the project screen, and follow them under **Jobs** and **Activity**.
+- **Export ZIP** to take a copy of your project with you.
+
+### ⏪ Time Machine (project snapshots)
+
+- **Create a snapshot** before a risky change, such as a large agent task. Snapshots are not a replacement for Git or backups.
+- **Compare** two snapshots to see added, modified and removed files.
+- **Restore** a snapshot. PalmForge first makes a safety checkpoint, so you can undo the restore.
+- Snapshots stay on your phone and skip `.git` and generated folders such as `node_modules` and `build`. They are never deleted automatically.
+
 ### 📝 Code editor
 
 Edit project files directly on your phone.
 
+- Syntax highlighting.
 - Open several files in tabs, with undo and redo.
 - Find and replace, with an optional case-sensitive match.
 - Create, rename and delete files.
@@ -222,7 +240,8 @@ Memory is PalmForge's notebook. The AI can remember things across chats.
 
 MCP lets the AI use extra remote tools (for example a documentation lookup service). Think of it as adding plugins.
 
-- Search the official MCP Registry or pick a curated server.
+- Search the official MCP Registry, pick a curated server or add your own HTTPS endpoint.
+- Curated servers: **GitHub** (repositories, issues, pull requests; needs a personal access token) and **Context7** (library documentation).
 - PalmForge shows the server's source, publisher and the exact URL before you install.
 - Each app (Chat, OpenCode, Telegram, WhatsApp) has its own permission switches, denied by default.
 - Only remote HTTPS servers are supported; local server programs are never downloaded or run.
@@ -358,6 +377,7 @@ flowchart LR
 ```
 
 - **Permission gate:** file writes, shell commands, MCP tool calls, app launches, APK installs, project operations and gateway actions all use the same approval system.
+- **Shell risk checks:** shell commands are analysed for risk as part of the permission system.
 - **Revocable approvals:** saved "Always allow" rules are listed in **Setup** and can be revoked one at a time or all at once.
 - **Emergency stop:** **Setup → Emergency stop** stops the current run, the OpenCode server and the messaging gateways, and denies any waiting approval.
 - **Encrypted vault:** API keys, Git tokens, MCP tokens and messaging tokens are encrypted with an Android Keystore key (AES-GCM). They are not kept in plain settings.
@@ -542,7 +562,7 @@ docs/                            Messaging guide and assets
 Honest limits:
 
 - **89 JVM unit tests pass** (`./gradlew testDebugUnitTest`) and **9 relay tests pass** (`node --test relay/whatsapp-relay.test.mjs`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
-- **Not yet exercised with live credentials:** live Telegram inline-button taps and key updates from chat (parsing, menus and callbacks are unit-tested), WhatsApp delivery, MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
+- **Not yet exercised with live credentials:** live Telegram inline-button taps and key updates from chat (parsing, menus and callbacks are unit-tested), MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
 - Gateways run inside the app process (no foreground service yet), so Android may stop them when the app is closed.
 - OpenCode's Android support depends on the Termux/Debian environment; Android does not allow reading per-core CPU usage, so CPU load uses the 1-minute load average divided by core count.
 - Custom providers require a base URL and must be added in Settings (not via chat).
