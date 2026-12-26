@@ -500,7 +500,7 @@ For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_
 - **Networking:** `HttpURLConnection` against OpenAI-compatible APIs, OpenCode's local HTTP/SSE server, Telegram Bot API, WhatsApp Graph API and MCP Streamable HTTP
 - **Agent runtime:** Termux `RUN_COMMAND` service; OpenCode 2.x; `assets/project.sh` for workspace and Git operations
 - **WhatsApp relay:** Cloudflare Worker (`relay/whatsapp-relay.js`) with KV inbox
-- **Tests:** JUnit 4, 55 tests covering permissions, MCP, memory, messaging, Telegram menu callbacks, device logic and helpers
+- **Tests:** JUnit 4, 89 JVM tests (plus 9 Node relay tests) covering approvals, permissions, shell risk, MCP, memory, messaging, credentials, ZIP import, Android hardening, device logic and helpers
 
 ### Project layout
 
@@ -534,7 +534,7 @@ docs/                            Messaging guide and assets
 
 Honest limits:
 
-- **55 JVM unit tests pass** (`./gradlew testDebugUnitTest`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
+- **89 JVM unit tests pass** (`./gradlew testDebugUnitTest`) and **9 relay tests pass** (`node --test relay/whatsapp-relay.test.mjs`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
 - **Not yet exercised with live credentials:** live Telegram inline-button taps and key updates from chat (parsing, menus and callbacks are unit-tested), WhatsApp delivery, MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
 - Gateways run inside the app process (no foreground service yet), so Android may stop them when the app is closed.
 - OpenCode's Android support depends on the Termux/Debian environment; Android does not allow reading per-core CPU usage, so CPU load uses the 1-minute load average divided by core count.
