@@ -463,7 +463,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     fun projectOp(p: Project, op: String, arg: String = "") {
         val (category, risk, target) = when (op) {
             "run" -> Triple("shell", ShellRisk.classify(arg, p.termuxPath), arg)
-            "write", "remove" -> Triple("file.write", RiskLevel.MEDIUM, "${p.termuxPath}/${arg.substringBefore('\n')}")
+            "write", "remove" -> Triple("file.write", RiskLevel.MEDIUM, "${p.termuxPath}/$arg")
             "push", "pull", "clone", "remote" -> Triple("git", if (op == "push") RiskLevel.HIGH else RiskLevel.MEDIUM, "$op ${p.slug} ${arg.trim()}")
             "delete" -> Triple("project.delete", RiskLevel.HIGH, p.termuxPath)
             "importzip" -> Triple("workspace.import", RiskLevel.MEDIUM, "import into ${p.termuxPath}")
@@ -472,7 +472,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val app = if (agentSelected) AppId.OPENCODE else AppId.CHAT
         val req = PermissionRequest(app = app, projectId = p.id, category = category, tool = op, target = target, risk = risk,
             cwd = p.termuxPath)
-        val label = if (op == "run") "Shell command in ${p.termuxPath}:\n$arg" else "$op: ${redact(arg.substringBefore('\n'))}"
+        val label = when (op) {
+            "run" -> "Shell command in ${p.termuxPath}:\n$arg"
+            "write" -> "Write file in ${p.termuxPath}:\n$arg"
+            else -> "$op in ${p.termuxPath}:\n$arg"
+        }
         requestPermission(req, label) { operate(p, op, arg) }
     }
 
@@ -1505,14 +1509,38 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     /** Zips the linked SAF folder and imports it into ~/projects/<slug> through Termux stdin. */
     fun importWorkspace(p: Project, treeUri: String, done: (Boolean) -> Unit = {}) {
         val uri = android.net.Uri.parse(treeUri)
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val existing = withContext(Dispatchers.IO) {
+                runCatching { Termux.project(ctx, "manifest", p.slug, "") }.getOrNull()?.text.orEmpty()
+                    .lines().filter { it.isNotBlank() }
+            }
+            if (existing.isNotEmpty()) {
+                val shown = existing.take(30).joinToString("\n") { it.substringBefore('\t') } +
+                    if (existing.size > 30) "\n…and ${existing.size - 30} more file(s)" else ""
+                requestPermission(PermissionRequest(app = AppId.CHAT, projectId = p.id, integration = "workspace",
+                    tool = "importzip", category = "workspace.import",
+                    target = "${p.termuxPath}\nreplaces ${existing.size} existing file(s):\n$shown",
+                    risk = RiskLevel.HIGH, cwd = p.termuxPath),
+                    "Overwrite ${p.termuxPath} with the linked folder?\nExisting files:\n$shown") {
+                    doImportWorkspace(p, treeUri, uri, replace = true, done = done)
+                }
+            } else {
+                doImportWorkspace(p, treeUri, uri, replace = false, done = done)
+            }
+        }
+    }
+
+    private fun doImportWorkspace(p: Project, treeUri: String, uri: android.net.Uri, replace: Boolean, done: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
             notice = "Packing folder…"
             val report = withContext(Dispatchers.IO) {
                 val zip = Workspace.zipTree(ctx, uri)
                 if (zip == null) return@withContext Pair(false, "The folder is empty, unreadable or too large (limit 12 MB).")
+                ZipGuard.inspect(zip)?.let { return@withContext Pair(false, "Import refused: $it") }
                 val input = android.util.Base64.encodeToString(zip, android.util.Base64.NO_WRAP)
-                val out = Termux.project(ctx, "importzip", p.slug, "", input = input)
+                val out = Termux.project(ctx, "importzip", p.slug, if (replace) "replace" else "", input = input)
                 if (!out.ok) return@withContext Pair(false, out.text)
                 val srcNow = snapshotText(Workspace.snapshot(ctx, uri))
                 val copyNow = runCatching { Termux.project(ctx, "manifest", p.slug, "") }.getOrNull()?.text.orEmpty()
@@ -1550,19 +1578,18 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             }
             val report = syncReport(prev.first, srcNow, prev.second, parseCopySnapshot(copyNow))
             if (report.sourceChanged.isEmpty() && report.copyChanged.isEmpty()) { notice = "Already in sync."; done(false); return@launch }
-            if (report.copyChanged.isNotEmpty() && report.sourceChanged.isEmpty()) {
-                notice = "The Termux copy has local changes. Nothing was overwritten."
-                done(false); return@launch
-            }
-            if (report.conflicts.isNotEmpty() && !overwrite) {
-                notice = "Conflict: ${report.conflicts.size} file(s) changed on both sides (${report.conflicts.take(3).joinToString()}). Confirm overwrite to sync from the folder."
+            if (report.copyChanged.isNotEmpty() && !overwrite) {
+                notice = if (report.conflicts.isNotEmpty())
+                    "Conflict: ${report.conflicts.size} file(s) changed on both sides (${report.conflicts.take(3).joinToString()}). Confirm overwrite to sync from the folder."
+                else "The Termux copy has local changes. Nothing was overwritten; confirm overwrite to sync from the folder."
                 done(false); return@launch
             }
             notice = "Syncing from the linked folder…"
             val zip = withContext(Dispatchers.IO) { Workspace.zipTree(ctx, uri) }
             if (zip == null) { notice = "The folder is unreadable or too large."; done(false); return@launch }
+            ZipGuard.inspect(zip)?.let { notice = "Sync refused: $it"; done(false); return@launch }
             val out = withContext(Dispatchers.IO) {
-                Termux.project(ctx, "importzip", p.slug, "", input = android.util.Base64.encodeToString(zip, android.util.Base64.NO_WRAP))
+                Termux.project(ctx, "importzip", p.slug, "replace", input = android.util.Base64.encodeToString(zip, android.util.Base64.NO_WRAP))
             }
             if (out.ok) {
                 val copyAfter = withContext(Dispatchers.IO) {

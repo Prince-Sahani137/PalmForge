@@ -52,10 +52,93 @@ importzip)
   [[ -n ${PALMFORGE_INPUT:-} ]] || die "No archive received."
   need unzip
   archive="$state/$slug-import.zip"
-  printf '%s' "$PALMFORGE_INPUT" | base64 -d > "$archive" || { rm -f "$archive"; die "Could not read the archive."; }
-  mkdir -p "$dir"
-  if ! unzip -qo "$archive" -d "$dir"; then rm -f "$archive"; die "Could not unpack the archive."; fi
-  rm -f "$archive"
+  stage="$state/$slug-stage.$$"
+  old="$state/$slug-old.$$"
+  cleanup() { [[ -n ${stage:-} ]] && rm -rf -- "$stage"; [[ -n ${old:-} ]] && rm -rf -- "$old"; rm -f -- "$archive"; }
+  trap cleanup EXIT
+  printf '%s' "$PALMFORGE_INPUT" | base64 -d > "$archive" || die "Could not read the archive."
+  # Validate the central directory listing first: only regular files/directories, bounded sizes,
+  # bounded total expansion, bounded count and no suspicious compression ratio.
+  if ! unzip -Z -l "$archive" 2>/dev/null | awk '
+    BEGIN { count=0; total=0; bad=0 }
+    $1 ~ /^[-dl][-rwxstST]+$/ && $2 ~ /^[0-9]+\.[0-9]+$/ {
+      mode=$1; len=$4+0; comp=$6+0; count++; total+=len;
+      if (mode !~ /^[-d]/) { bad=1; exit }
+      if (len > 2097152) { bad=1; exit }
+      if (total > 12000000) { bad=1; exit }
+      if (len > 0 && comp <= 0) { bad=1; exit }
+      if (len > 65536 && comp > 0 && len / comp > 100) { bad=1; exit }
+    }
+    END {
+      if (bad || count == 0 || count > 2000 || total > 12000000) exit 2
+    }' >/dev/null; then die "Unsafe or invalid archive."; fi
+  # Validate every entry name: relative only, no traversal/control chars/.git/backslashes,
+  # no duplicates (case-insensitive), bounded depth and segment length, and no file/dir conflicts.
+  if ! unzip -Z1 "$archive" 2>/dev/null | awk '
+    BEGIN { bad=0 }
+    {
+      name=$0
+      if (name == "" || length(name) > 1024) { bad=1; exit }
+      if (name ~ /[\001-\037\177]/ || index(name, "\\") > 0 || index(name, ":") > 0) { bad=1; exit }
+      if (substr(name,1,1) == "/") { bad=1; exit }
+      isdir = (substr(name, length(name), 1) == "/")
+      if (isdir) name = substr(name, 1, length(name)-1)
+      if (name == "") { bad=1; exit }
+      n = split(name, parts, "/")
+      if (n == 0 || n > 20) { bad=1; exit }
+      for (i=1; i<=n; i++) {
+        p=parts[i]
+        if (p == "" || p == "." || p == ".." || length(p) > 255) { bad=1; exit }
+        if (tolower(p) == ".git") { bad=1; exit }
+      }
+      key=tolower(name)
+      if (key in files || key in dirs) { bad=1; exit }
+      tmp=key
+      while (match(tmp, /\/[^\/]*$/)) {
+        tmp=substr(tmp,1,RSTART-1)
+        if (tmp in files) { bad=1; exit }
+      }
+      if (isdir) {
+        if (key in files) { bad=1; exit }
+        for (k in files) if (index(k, key "/") == 1) { bad=1; exit }
+        dirs[key]=1
+      } else {
+        for (k in dirs) if (index(k, key "/") == 1) { bad=1; exit }
+        for (k in files) if (index(k, key "/") == 1) { bad=1; exit }
+        files[key]=1
+      }
+    }
+    END { if (bad) exit 2 }' >/dev/null; then die "Unsafe archive paths."; fi
+  mkdir -p "$stage" || die "Could not create a staging folder."
+  if ! unzip -qq "$archive" -d "$stage" >/dev/null 2>&1; then die "Could not unpack the archive."; fi
+  # Verify extracted tree: regular files/directories only, inside the staging directory, bounded.
+  if [[ -n $(find "$stage" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null) ]]; then die "Archive contains symlinks or special files."; fi
+  base=$(realpath "$stage") || die "Could not resolve staging folder."
+  if [[ -n $(find "$stage" -type f -exec realpath {} + 2>/dev/null | awk -v b="$base" 'index($0, b "/") != 1 { print; exit }') ]]; then die "Archive extracted outside the staging folder."; fi
+  file_count=$(find "$stage" -type f 2>/dev/null | wc -l | tr -d ' ')
+  total_size=$(find "$stage" -type f -exec stat -c %s {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
+  [[ $file_count -ge 1 && $file_count -le 2000 && $total_size -le 12000000 ]] || die "Archive contains no files or exceeds limits."
+  # Promote into the workspace: refuse to overwrite a non-empty folder unless the caller
+  # explicitly passed "replace" (after user authorization); swap atomically and keep .git.
+  if [[ -e $dir ]]; then
+    if [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
+      [[ $arg == replace ]] || die "Project folder already has files. Explicit overwrite authorization is required."
+      if [[ -e $dir/.git && ! -e $stage/.git ]]; then mv -- "$dir/.git" "$stage/.git" || die "Could not preserve .git."; fi
+      mv -- "$dir" "$old" || die "Could not stage the existing project folder."
+      if ! mv -- "$stage" "$dir"; then mv -- "$old" "$dir" 2>/dev/null; die "Could not activate the imported folder."; fi
+      stage=""
+      rm -rf -- "$old"
+      old=""
+    else
+      rmdir -- "$dir" || die "Could not replace the empty project folder."
+      mv -- "$stage" "$dir" || die "Could not activate the imported folder."
+      stage=""
+    fi
+  else
+    mv -- "$stage" "$dir" || die "Could not activate the imported folder."
+    stage=""
+  fi
+  rm -f -- "$archive"
   count=$(find "$dir" -type f 2>/dev/null | wc -l | tr -d ' ')
   echo "Imported into ~/projects/$slug ($count files)." ;;
 template)

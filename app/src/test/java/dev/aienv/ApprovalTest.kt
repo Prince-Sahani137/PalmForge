@@ -142,4 +142,17 @@ class ApprovalTest {
         assertNull(q.add(req("ls overflow"), "overflow", "chat"))
         assertEquals(32, q.pendingCount())
     }
+
+    @Test fun riskExplanationsAreSpecificAndKeepFullTarget() {
+        val shell = PermissionRequest(app = AppId.CHAT, category = "shell", target = "rm -rf build && echo done", risk = RiskLevel.HIGH, cwd = "~/projects/demo")
+        assertTrue(shell.riskExplanation().contains("Termux"))
+        assertTrue(shell.riskExplanation().contains("not a security sandbox"))
+        assertTrue(shell.bindingKey().contains("rm -rf build && echo done"))
+        val mcp = PermissionRequest(app = AppId.CHAT, category = "mcp", tool = "delete_repo", target = "gh/delete_repo\n{\"repo\":\"a/b\"}", risk = RiskLevel.HIGH)
+        assertTrue(mcp.riskExplanation().contains("untrusted"))
+        val apk = PermissionRequest(app = AppId.DEVICE, category = "device.apk.install", target = "app.apk", risk = RiskLevel.HIGH)
+        assertTrue(apk.riskExplanation().contains("APK installer"))
+        val imported = PermissionRequest(app = AppId.CHAT, category = "workspace.import", target = "import into ~/projects/demo", risk = RiskLevel.HIGH, cwd = "~/projects/demo")
+        assertTrue(imported.riskExplanation().contains("overwrite"))
+    }
 }

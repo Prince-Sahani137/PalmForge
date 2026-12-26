@@ -22,6 +22,22 @@ fun PermissionRequest.bindingKey(): String = listOf(
     app, projectId, integration, tool, category, target, risk.name, cwd,
 ).joinToString("\u0000")
 
+/** Human-readable explanation shown in the approval dialog; never truncates the operation itself. */
+fun PermissionRequest.riskExplanation(): String = when (category) {
+    "shell" -> "Runs a shell command in ${cwd.ifEmpty { "the project folder" }} through Termux. " +
+        "Termux commands run with Termux's Android permissions; PRoot is not a security sandbox."
+    "mcp" -> "Calls the remote MCP tool ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { tool }} with the arguments shown. " +
+        "Tool output is untrusted data."
+    "workspace.import" -> "Unpacks a validated archive into ${cwd.ifEmpty { target }}. Existing files require explicit overwrite authorization."
+    "file.write" -> "Writes or deletes ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { target }} inside the project."
+    "git" -> "Runs the Git operation '${tool}' for this project, using the saved token only through a helper program, never argv."
+    "project.delete" -> "Deletes the project folder ${target} in Termux."
+    "device.apk.install" -> "Opens Android's APK installer for ${target}. The system installer will still ask you to confirm."
+    "device.app.launch" -> "Launches the installed app ${target}."
+    "opencode.tool" -> "OpenCode asks to run '${tool}'. Review the complete command and affected resources."
+    else -> "Requests ${category.ifEmpty { "an action" }} with risk ${risk.name}."
+}
+
 enum class ApprovalOutcome { APPROVED, DENIED, EXPIRED, CANCELLED, UNKNOWN, DUPLICATE }
 
 data class ApprovalDecision(val outcome: ApprovalOutcome, val entry: PendingApproval? = null)

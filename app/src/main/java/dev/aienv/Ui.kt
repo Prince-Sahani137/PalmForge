@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -150,17 +151,50 @@ fun App(vm: ChatModel = viewModel()) {
             kotlinx.coroutines.delay(remaining)
             vm.expireApprovals()
         }
+        var details by rememberSaveable(p.id) { mutableStateOf(false) }
+        val req = p.request
         AlertDialog(
             onDismissRequest = { vm.denyPending(p.id) },
             title = { Text("Allow this action?") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Requester: ${p.request.app}" + if (p.request.category.isNotEmpty()) " · ${p.request.category}" else "")
-                    Text("Risk: ${p.request.risk}", color = if (p.request.risk == RiskLevel.HIGH) colors.error else colors.onSurfaceVariant)
-                    Text("Scope: ${p.request.projectId.ifEmpty { "no project" }} · ${p.request.tool}", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                    SelectionContainer { Text(p.label, modifier = Modifier.fillMaxWidth(), fontSize = 13.sp) }
-                    if (p.request.cwd.isNotEmpty()) SelectionContainer {
-                        Text("Working directory: ${p.request.cwd}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                Column(
+                    Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Requester: ${req.app}" + if (req.category.isNotEmpty()) " · ${req.category}" else "" +
+                        if (req.tool.isNotEmpty()) " · ${req.tool}" else "")
+                    Text("Session: ${p.sessionKey}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Text("Risk: ${req.risk}", color = if (req.risk == RiskLevel.HIGH) colors.error else colors.onSurfaceVariant)
+                    Text(req.riskExplanation(), color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    if (req.integration.isNotEmpty()) Text("Integration: ${req.integration}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Text("Working directory: ${req.cwd.ifEmpty { "(not set)" }}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Text("Full request:", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainer {
+                        Text(p.label, modifier = Modifier.fillMaxWidth(), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                    }
+                    Text("Target / affected resources:", style = MaterialTheme.typography.titleSmall)
+                    SelectionContainer {
+                        Text(req.target.ifEmpty { "(none specified)" }, modifier = Modifier.fillMaxWidth(),
+                            fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
+                    TextButton({ details = !details }) { Text(if (details) "Hide full details" else "Show full details") }
+                    if (details) {
+                        SelectionContainer {
+                            Text(buildString {
+                                appendLine("Request ID: ${p.id}")
+                                appendLine("Application: ${req.app}")
+                                appendLine("Project: ${req.projectId.ifEmpty { "(none)" }}")
+                                appendLine("Integration: ${req.integration.ifEmpty { "(none)" }}")
+                                appendLine("Tool: ${req.tool.ifEmpty { "(none)" }}")
+                                appendLine("Category: ${req.category.ifEmpty { "(none)" }}")
+                                appendLine("Risk: ${req.risk.name}")
+                                appendLine("Working directory: ${req.cwd.ifEmpty { "(not set)" }}")
+                                appendLine("Target:\n${req.target.ifEmpty { "(none)" }}")
+                                appendLine("Label:\n${p.label}")
+                                appendLine("Created: ${p.createdAt} · Expires: ${p.expiresAt}")
+                                append("Binding key: ${p.operationKey.replace("\u0000", " | ")}")
+                            }, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        }
                     }
                     if (vm.pendingApprovals.size > 1) Text("${vm.pendingApprovals.size - 1} more request(s) waiting.",
                         color = colors.onSurfaceVariant, fontSize = 11.sp)
