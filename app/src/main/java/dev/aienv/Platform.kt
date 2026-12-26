@@ -33,6 +33,8 @@ data class PermissionRequest(
     val risk: RiskLevel = RiskLevel.MEDIUM,
     /** Working directory the operation will run in, when it is known. */
     val cwd: String = "",
+    /** Locally selected execution environment, when it is known (for example TERMUX or DEBIAN_PROOT). */
+    val environment: String = "",
 )
 
 data class PermissionPolicy(
@@ -155,23 +157,35 @@ fun validateProviderBase(base: String): String? {
 data class RuntimeJob(
     val id: String, val kind: String, val title: String, val projectId: String,
     val status: String, val progress: Int, val detail: String, val created: Long, val updated: Long,
+    /** Locally selected execution environment for this job, empty for legacy jobs. */
+    val target: String = "",
 )
 
 /** Long-running operations get a persistent ID and survive an app restart as failed/interrupted records. */
 class JobManager(private val store: Store) {
     private val counter = AtomicInteger(0)
 
-    fun start(kind: String, title: String, projectId: String = "", detail: String = ""): RuntimeJob {
+    fun start(kind: String, title: String, projectId: String = "", detail: String = "", target: String = ""): RuntimeJob {
         val now = System.currentTimeMillis()
-        val job = RuntimeJob("job-${now.toString(36)}-${counter.incrementAndGet()}", kind, title, projectId, "running", 0, redact(detail), now, now)
+        val job = RuntimeJob("job-${now.toString(36)}-${counter.incrementAndGet()}", kind, title, projectId, JobLifecycle.RUNNING, 0, redact(detail), now, now, target)
         store.insertJob(job)
         return job
     }
 
-    fun progress(id: String, progress: Int, detail: String = "") = store.updateJob(id, "running", progress.coerceIn(0, 100), redact(detail))
-    fun complete(id: String, detail: String = "") = store.updateJob(id, "completed", 100, redact(detail))
-    fun fail(id: String, detail: String = "") = store.updateJob(id, "failed", 0, redact(detail))
-    fun cancel(id: String, detail: String = "Cancelled by user") = store.updateJob(id, "cancelled", 0, detail)
+    /** A job that is accepted but still waiting for capability checks or approval. It is not running yet. */
+    fun enqueue(kind: String, title: String, projectId: String = "", detail: String = "", target: String = ""): RuntimeJob {
+        val now = System.currentTimeMillis()
+        val job = RuntimeJob("job-${now.toString(36)}-${counter.incrementAndGet()}", kind, title, projectId, JobLifecycle.QUEUED, 0, redact(detail), now, now, target)
+        store.insertJob(job)
+        return job
+    }
+
+    fun markRunning(id: String, target: String = "") = store.markJobRunning(id, target)
+    fun setTarget(id: String, target: String) = store.setJobTarget(id, target)
+    fun progress(id: String, progress: Int, detail: String = "") = store.updateJob(id, JobLifecycle.RUNNING, progress.coerceIn(0, 100), redact(detail))
+    fun complete(id: String, detail: String = "") = store.updateJob(id, JobLifecycle.SUCCEEDED, 100, redact(detail))
+    fun fail(id: String, detail: String = "") = store.updateJob(id, JobLifecycle.FAILED, 0, redact(detail))
+    fun cancel(id: String, detail: String = "Cancelled by user") = store.updateJob(id, JobLifecycle.CANCELLED, 0, redact(detail))
     fun interruptRunning(): Int = store.interruptRunningJobs()
     fun all(limit: Int = 50): List<RuntimeJob> = store.jobs(limit)
 }

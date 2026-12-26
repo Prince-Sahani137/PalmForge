@@ -19,18 +19,21 @@ data class PendingApproval(
 
 /** Stable binding key covering every security-relevant part of an operation. */
 fun PermissionRequest.bindingKey(): String = listOf(
-    app, projectId, integration, tool, category, target, risk.name, cwd,
+    app, projectId, integration, tool, category, target, risk.name, cwd, environment,
 ).joinToString("\u0000")
 
 /** Restore and delete always need a one-time approval and can never be saved as "Always allow". */
-private val NEVER_REMEMBER_CATEGORIES = setOf("project.restore", "project.snapshot.delete")
+private val NEVER_REMEMBER_CATEGORIES = setOf("project.restore", "project.snapshot.delete", "environment.setup")
 
 fun canRememberApproval(req: PermissionRequest): Boolean = req.category !in NEVER_REMEMBER_CATEGORIES
 
 /** Human-readable explanation shown in the approval dialog; never truncates the operation itself. */
 fun PermissionRequest.riskExplanation(): String = when (category) {
-    "shell" -> "Runs a shell command in ${cwd.ifEmpty { "the project folder" }} through Termux. " +
+    "shell" -> "Runs a shell command in ${cwd.ifEmpty { "the project folder" }}" +
+        (if (environment.isNotBlank()) " using $environment" else " through Termux") + ". " +
         "Termux commands run with Termux's Android permissions; PRoot is not a security sandbox."
+    "environment.setup" -> "Changes the local execution environment for ${target.ifEmpty { tool }}. " +
+        "Setup and installation are never automatic and always need this separate approval; nothing is sent to a cloud service."
     "mcp" -> "Calls the remote MCP tool ${target.lineSequence().firstOrNull().orEmpty().ifEmpty { tool }} with the arguments shown. " +
         "Tool output is untrusted data."
     "workspace.import" -> "Unpacks a validated archive into ${cwd.ifEmpty { target }}. Existing files require explicit overwrite authorization."

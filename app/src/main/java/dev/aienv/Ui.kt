@@ -96,14 +96,18 @@ fun App(vm: ChatModel = viewModel()) {
     val title = vm.chats.firstOrNull { vm.messages.isNotEmpty() && it.id == vm.currentChat }?.title
         ?: vm.messages.firstOrNull()?.text?.take(60) // a new chat is not in the list yet
     val colors = MaterialTheme.colorScheme
-    BackHandler(page.isNotEmpty()) { page = "" }
-    BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-    ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+    val editorProject = vm.projects.firstOrNull { it.id == vm.editorProjectId } ?: vm.project
+    BackHandler(page.isNotEmpty() && !vm.editorOpen) { page = "" }
+    BackHandler(drawer.isOpen && !vm.editorOpen) { scope.launch { drawer.close() } }
+    ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !vm.editorOpen, drawerContent = {
         ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = colors.surfaceContainerLow) {
             Drawer(vm, { id -> vm.openChat(id); go("") }, ::go)
         }
     }) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            if (vm.editorOpen && editorProject != null) {
+                EditorScreen(vm, editorProject)
+            } else {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (page.isEmpty()) IconAction(R.drawable.ic_menu, "Open navigation drawer") { vm.refreshChats(); scope.launch { drawer.open() } }
                 else IconAction(R.drawable.ic_back, "Back to chat") { page = "" }
@@ -139,6 +143,7 @@ fun App(vm: ChatModel = viewModel()) {
                     "Device mode" -> DeviceScreen(vm)
                     else -> Chat(vm, ::run)
                 }
+            }
             }
         }
     }
@@ -455,7 +460,7 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ vm.emergencyStop() }, enabled = !vm.busy) { Text("Emergency stop") }
+            OutlinedButton({ vm.emergencyStop() }) { Text("Emergency stop") }
             OutlinedButton({ vm.revokeAllPermissions() }) { Text("Revoke all approvals") }
         }
         if (vm.policies.isNotEmpty()) {

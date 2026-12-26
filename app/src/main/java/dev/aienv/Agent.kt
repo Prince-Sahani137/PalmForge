@@ -31,10 +31,15 @@ while IFS= read -r KV; do [ -n "§KV" ] && export "§KV"; done
 cd "§1" && exec opencode serve --hostname 127.0.0.1 --port 4097
 END
 )
-if command -v opencode >/dev/null; then
-  printf '%s\n%s\n' "§PW" "§ENVS" | bash -c "§RUN" _ "§HOME/projects/§DIR"
-else
+TARGET=§{2:-TERMUX}
+if [ "§TARGET" = "DEBIAN_PROOT" ]; then
+  prefix="§{PREFIX:-/data/data/com.termux/files/usr}"
+  [ -d "§prefix/var/lib/proot-distro/installed-rootfs/debian" ] && [ ! -L "§prefix/var/lib/proot-distro/installed-rootfs/debian" ] || { echo "Debian PRoot is not installed. Nothing was installed automatically."; exit 1; }
+  command -v proot-distro >/dev/null || { echo "proot-distro is not installed."; exit 1; }
   printf '%s\n%s\n' "§PW" "§ENVS" | proot-distro login debian --bind "§HOME/projects:/root/projects" -- bash -c "§RUN" _ "/root/projects/§DIR"
+else
+  command -v opencode >/dev/null || { echo "OpenCode is not installed in Termux. Nothing was installed automatically."; exit 1; }
+  printf '%s\n%s\n' "§PW" "§ENVS" | bash -c "§RUN" _ "§HOME/projects/§DIR"
 fi
 """.trimIndent().replace('§', '$')
 
@@ -86,7 +91,14 @@ object Agent {
     @Volatile var folder = "default"
         private set
 
-    suspend fun start(context: Context, keys: String, directory: String) {
+    suspend fun start(
+        context: Context, keys: String, directory: String,
+        target: ExecutionTarget = ExecutionTarget.TERMUX,
+    ) {
+        require(target == ExecutionTarget.TERMUX || target == ExecutionTarget.DEBIAN_PROOT) {
+            "OpenCode needs Termux or an existing Debian PRoot environment."
+        }
+        require(validateProjectSlug(directory, allowDefault = true)) { "Invalid project folder name." }
         folder = directory
         exit = ""; ready = false; session = ""
         run = System.currentTimeMillis().toInt()
@@ -95,7 +107,7 @@ object Agent {
         context.startService(Intent("com.termux.RUN_COMMAND")
             .setClassName("com.termux", "com.termux.app.RunCommandService")
             .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-l", "-c", SERVE, "serve", directory))
+            .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-l", "-c", SERVE, "serve", directory, target.name))
             .putExtra("com.termux.RUN_COMMAND_STDIN", "$password\n$keys\n")
             .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
             .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", done))

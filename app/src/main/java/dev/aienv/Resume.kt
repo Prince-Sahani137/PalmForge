@@ -44,7 +44,7 @@ fun buildProjectResume(
     val lastActivity = audit.firstOrNull()
     val recentOperations = jobs.take(4)
     val latestRun = jobs.firstOrNull { it.kind == "project.run" && isBuildOrTestCommand(jobCommand(it)) }
-    val unresolved = jobs.filter { it.status == "failed" || it.status == "running" || it.status == "queued" }.take(3)
+    val unresolved = jobs.filter { it.status == "failed" || it.status == "running" || it.status == "queued" || it.status == "interrupted" }.take(3)
     return ProjectResume(
         latestConversation = latest,
         lastActivity = lastActivity,
@@ -70,10 +70,12 @@ fun jobOperationLabel(job: RuntimeJob): String = when {
 
 fun jobStatusLabel(status: String): String = when (status) {
     "completed" -> "Completed"
+    "succeeded" -> "Succeeded"
     "failed" -> "Failed"
     "running" -> "Running"
     "queued" -> "Queued"
     "cancelled" -> "Cancelled"
+    "interrupted" -> "Interrupted"
     else -> status.replaceFirstChar { it.uppercase() }.ifBlank { "Unknown" }
 }
 
@@ -92,11 +94,12 @@ fun jobCommand(job: RuntimeJob): String {
 
 /** Plain-language outcome that never treats a started/running job as a passed build or test. */
 fun jobOutcomeNote(job: RuntimeJob): String = when (job.status) {
-    "completed" -> "PalmForge recorded exit code 0 for this run."
+    "completed", "succeeded" -> "PalmForge recorded exit code 0 for this run."
     "failed" -> "PalmForge recorded this run as failed."
     "running" -> "Started, but no verified result has been recorded yet."
     "queued" -> "Queued; no result has been recorded yet."
     "cancelled" -> "Cancelled; no pass or fail result was recorded."
+    "interrupted" -> "Interrupted when the app closed; no result was recorded."
     else -> "Status recorded as ${jobStatusLabel(job.status)}; the outcome is not verified."
 }
 
@@ -124,6 +127,10 @@ private fun suggestProjectNextStep(
     val running = unresolved.firstOrNull { it.status == "running" || it.status == "queued" }
     if (running != null) {
         return "Wait for the running ${jobOperationLabel(running)} operation to finish."
+    }
+    val interrupted = unresolved.firstOrNull { it.status == "interrupted" }
+    if (interrupted != null) {
+        return "Review the interrupted ${jobOperationLabel(interrupted)} operation and retry when ready."
     }
     if (project.archived) return "This project is archived. Unarchive it before making changes."
     if (latest != null) {

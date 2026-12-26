@@ -221,7 +221,11 @@ private val V9_MIGRATION = listOf(
         "AND COALESCE(title, '') NOT LIKE '% - ' || (SELECT l.channel FROM messaging_links l WHERE l.conversation_id = conversations.id LIMIT 1)",
 )
 
-class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
+// Version 10: record the selected execution environment on job history rows.
+private const val V10_SCHEMA =
+    "ALTER TABLE runtime_jobs ADD COLUMN target TEXT NOT NULL DEFAULT ''"
+
+class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 10) {
     private fun setupFts(db: SQLiteDatabase) {
         runCatching { V7_FTS.forEach { db.execSQL(it) } }
     }
@@ -235,6 +239,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
         V6_SCHEMA.forEach { db.execSQL(it) }
         V7_SCHEMA.forEach { db.execSQL(it) }
         V8_SCHEMA.forEach { db.execSQL(it) }
+        db.execSQL(V10_SCHEMA)
         setupFts(db)
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audit_project ON audit(project_id)")
@@ -249,6 +254,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
         if (old < 7) { V7_SCHEMA.forEach { db.execSQL(it) }; setupFts(db) }
         if (old < 8) V8_SCHEMA.forEach { db.execSQL(it) }
         if (old < 9) V9_MIGRATION.forEach { db.execSQL(it) }
+        if (old < 10) db.execSQL(V10_SCHEMA)
     }
 
     var chat = readableDatabase.rawQuery("SELECT conversation_id FROM messages ORDER BY id DESC LIMIT 1", null)
@@ -476,36 +482,44 @@ class Store(context: Context) : SQLiteOpenHelper(context, "aienv.db", null, 9) {
     fun insertJob(job: RuntimeJob) = writableDatabase.insertWithOnConflict("runtime_jobs", null, ContentValues().apply {
         put("id", job.id); put("kind", job.kind); put("title", job.title); put("project_id", job.projectId)
         put("status", job.status); put("progress", job.progress); put("detail", job.detail.take(500))
-        put("created", job.created); put("updated", job.updated)
+        put("created", job.created); put("updated", job.updated); put("target", job.target.take(64))
     }, SQLiteDatabase.CONFLICT_REPLACE)
 
     fun updateJob(id: String, status: String, progress: Int, detail: String) = writableDatabase.execSQL(
         "UPDATE runtime_jobs SET status = ?, progress = ?, detail = ?, updated = ? WHERE id = ?",
         arrayOf<Any>(status, progress, detail.take(500), System.currentTimeMillis(), id))
 
+    fun markJobRunning(id: String, target: String) = writableDatabase.execSQL(
+        "UPDATE runtime_jobs SET status = ?, target = CASE WHEN ? = '' THEN target ELSE ? END, updated = ? WHERE id = ?",
+        arrayOf<Any>(JobLifecycle.RUNNING, target.take(64), target.take(64), System.currentTimeMillis(), id))
+
+    fun setJobTarget(id: String, target: String) = writableDatabase.execSQL(
+        "UPDATE runtime_jobs SET target = ?, updated = ? WHERE id = ?",
+        arrayOf<Any>(target.take(64), System.currentTimeMillis(), id))
+
     fun jobs(limit: Int = 50): List<RuntimeJob> = readableDatabase
-        .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated FROM runtime_jobs ORDER BY created DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
+        .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated, target FROM runtime_jobs ORDER BY created DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
             buildList {
                 while (c.moveToNext()) add(RuntimeJob(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
-                    c.getInt(5), c.getString(6), c.getLong(7), c.getLong(8)))
+                    c.getInt(5), c.getString(6), c.getLong(7), c.getLong(8), c.getString(9) ?: ""))
             }
         }
 
     /** Bounded job history for one project, newest first. */
     fun projectJobs(projectId: String, limit: Int = 10): List<RuntimeJob> = readableDatabase
-        .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated FROM runtime_jobs WHERE project_id = ? ORDER BY created DESC LIMIT ?",
+        .rawQuery("SELECT id, kind, title, project_id, status, progress, detail, created, updated, target FROM runtime_jobs WHERE project_id = ? ORDER BY created DESC LIMIT ?",
             arrayOf(projectId, limit.coerceIn(1, 50).toString())).use { c ->
             buildList {
                 while (c.moveToNext()) add(RuntimeJob(
                     c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
-                    c.getInt(5), c.getString(6), c.getLong(7), c.getLong(8)))
+                    c.getInt(5), c.getString(6), c.getLong(7), c.getLong(8), c.getString(9) ?: ""))
             }
         }
 
-    /** Jobs that were running when the app died are marked failed so they never look active. */
+    /** Jobs that were running when the app died are marked interrupted so they never look failed or active. */
     fun interruptRunningJobs(): Int = writableDatabase.update("runtime_jobs",
-        ContentValues().apply { put("status", "failed"); put("detail", "Interrupted when the app closed"); put("updated", System.currentTimeMillis()) },
+        ContentValues().apply { put("status", JobLifecycle.INTERRUPTED); put("detail", "Interrupted when the app closed"); put("updated", System.currentTimeMillis()) },
         "status IN ('running','queued')", null)
 
     fun allAudit(limit: Int = 200): List<Pair<Long, String>> = readableDatabase

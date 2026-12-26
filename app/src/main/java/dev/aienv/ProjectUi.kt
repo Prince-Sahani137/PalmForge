@@ -85,7 +85,7 @@ private fun NewProjectDialog(onDismiss: () -> Unit, onDone: (String, String, Str
     )
 }
 
-/** Browses and edits a SAF folder the user linked to a project. Every operation stays inside that tree. */
+/** Browses a SAF folder the user linked to a project. Files open in the dedicated code editor. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SafBrowser(vm: ChatModel, project: Project, treeUri: String, onClose: () -> Unit) {
@@ -94,7 +94,6 @@ private fun SafBrowser(vm: ChatModel, project: Project, treeUri: String, onClose
     var relative by remember(treeUri) { mutableStateOf("") }
     var entries by remember(treeUri) { mutableStateOf<List<Workspace.Entry>>(emptyList()) }
     var message by remember(treeUri) { mutableStateOf("") }
-    var shown by remember(treeUri) { mutableStateOf<Pair<String, String>?>(null) }
     var prompt by remember { mutableStateOf<Prompt?>(null) }
     val colors = MaterialTheme.colorScheme
 
@@ -103,70 +102,66 @@ private fun SafBrowser(vm: ChatModel, project: Project, treeUri: String, onClose
         entries = Workspace.list(context, uri, relative)
     }
     LaunchedEffect(relative) { refresh() }
-    BackHandler(shown != null) { shown = null }
 
     Panel {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Linked folder", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             TextButton(onClose) { Text("Close") }
         }
         Text(Workspace.displayName(context, uri) + (if (relative.isEmpty()) "" else " / $relative"),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Files open in the code editor. The linked folder is never mixed with a Termux copy.", color = colors.onSurfaceVariant, fontSize = 12.sp)
         if (message.isNotEmpty()) Text(message, color = colors.onSurfaceVariant, fontSize = 12.sp)
-        val file = shown
-        if (file != null) {
-            Text(file.first, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            SelectionContainer {
-                Text(file.second, Modifier.horizontalScroll(rememberScrollState()), softWrap = false,
-                    fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
-            }
-            Row {
-                TextButton({
-                    prompt = Prompt("Edit ${file.first}", listOf("Content"), "Save", initial = listOf(file.second)) { v ->
-                        val resolved = Workspace.resolve(context, uri, file.first)
-                        if (resolved != null && Workspace.write(context, resolved.second, v[0])) {
-                            vm.notice = "Saved ${file.first}"
-                            shown = file.first to v[0]
-                        } else message = "Could not save. The file may be read-only."
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (relative.isNotEmpty()) TextButton({ relative = relative.substringBeforeLast('/', "") }) { Text("Up") }
+            TextButton({
+                prompt = Prompt("New file in ${relative.ifEmpty { "linked folder" }}", listOf("File path"), "Open",
+                    "Opens a new unsaved file in the editor. It is created in the linked folder only when you save.") { v ->
+                    if (v[0].isNotBlank()) {
+                        val path = v[0].trim()
+                        val full = if (relative.isEmpty()) path else "$relative/$path"
+                        vm.openNewSafFile(project, treeUri, full)
                     }
-                }) { Text("Edit") }
-                TextButton({
-                    prompt = Prompt("Delete ${file.first}?", emptyList(), "Delete", "This removes the file from the linked folder.") {
-                        val resolved = Workspace.resolve(context, uri, file.first)
+                }
+            }) { Text("New file") }
+            TextButton({
+                prompt = Prompt("New folder", listOf("Folder name"), "Create") { v ->
+                    if (v[0].isNotBlank()) {
+                        if (Workspace.createDir(context, uri, relative, v[0]) != null) refresh() else message = "Could not create the folder. The folder may be read-only."
+                    }
+                }
+            }) { Text("New folder") }
+        }
+        if (entries.isEmpty()) Text("This folder is empty.", color = colors.onSurfaceVariant)
+        entries.forEach { e ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.weight(1f).clickable {
+                        if (e.isDir) relative = if (relative.isEmpty()) e.name else "$relative/${e.name}"
+                        else {
+                            val path = if (relative.isEmpty()) e.name else "$relative/${e.name}"
+                            vm.openSafFile(project, treeUri, path)
+                        }
+                    }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (e.isDir) Symbol(R.drawable.ic_folder, null, 16, colors.onSurfaceVariant)
+                    Text(if (e.isDir) "${e.name}/" else e.name, Modifier.weight(1f),
+                        fontFamily = if (e.isDir) FontFamily.Default else FontFamily.Monospace, fontSize = 13.sp)
+                }
+                if (!e.isDir) TextButton({
+                    val path = if (relative.isEmpty()) e.name else "$relative/${e.name}"
+                    prompt = Prompt("Delete $path?", emptyList(), "Delete", "This removes the file from the linked folder.") {
+                        val resolved = Workspace.resolve(context, uri, path)
                         if (resolved != null && Workspace.delete(context, resolved.second)) {
-                            vm.notice = "Deleted ${file.first}"; shown = null; refresh()
-                        } else message = "Could not delete the file."
+                            vm.notice = "Deleted $path"; refresh()
+                        } else message = "Could not delete the file. The folder may be read-only."
                     }
                 }) { Text("Delete") }
-                TextButton({ shown = null }) { Text("Back to files") }
-            }
-        } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (relative.isNotEmpty()) TextButton({ shown = null; relative = relative.substringBeforeLast('/', "") }) { Text("Up") }
-                TextButton({
-                    prompt = Prompt("New file in ${relative.ifEmpty { "folder" }}", listOf("File name", "Content"), "Save") { v ->
-                        if (v[0].isNotBlank()) {
-                            if (Workspace.createFile(context, uri, relative, v[0], v[1]) != null) refresh() else message = "Could not create the file."
-                        }
-                    }
-                }) { Text("New file") }
-                TextButton({
-                    prompt = Prompt("New folder", listOf("Folder name"), "Create") { v ->
-                        if (v[0].isNotBlank()) {
-                            if (Workspace.createDir(context, uri, relative, v[0]) != null) refresh() else message = "Could not create the folder."
-                        }
-                    }
-                }) { Text("New folder") }
-            }
-            if (entries.isEmpty()) Text("This folder is empty.", color = colors.onSurfaceVariant)
-            entries.forEach { e ->
-                Text(if (e.isDir) "${e.name}/" else e.name, Modifier.fillMaxWidth().clickable {
-                    if (e.isDir) { shown = null; relative = if (relative.isEmpty()) e.name else "$relative/${e.name}" }
-                    else {
-                        val text = Workspace.read(context, e.uri)
-                        if (text == null) message = "${e.name} is binary or too large to preview." else shown = (if (relative.isEmpty()) e.name else "$relative/${e.name}") to text
-                    }
-                }.padding(vertical = 12.dp))
             }
         }
     }
@@ -184,7 +179,7 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
     var browsing by remember { mutableStateOf(false) }
     var safTree by remember { mutableStateOf("") }
     var syncReport by remember { mutableStateOf<SyncReport?>(null) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { denied = !it }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { denied = !it; vm.invalidateExecutionCache() }
     // System folder picker. The permission is persisted so the linked folder survives restarts.
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val p = vm.projects.firstOrNull { it.id == selected }
@@ -265,6 +260,7 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
                 }
             }
         } else {
+            LaunchedEffect(project.id, project.slug, vm.working) { vm.loadProjectProfile(project) }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton({ selected = ""; browsing = false },
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)) {
@@ -368,6 +364,12 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
             }
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 ToolGroup("Files") {
+                    val unsaved = vm.editorTabsFor(project.id).count { it.dirty }
+                    Pill(if (unsaved > 0) "Editor ($unsaved unsaved)" else "Editor", enabled = true) { vm.showEditor(project) }
+                    Pill("New file", enabled = free) { prompt = Prompt("New file", listOf("Path"), "Open",
+                        "Opens a new unsaved file in the code editor.") { v ->
+                        if (v[0].isNotBlank()) vm.openNewEditorFile(project, v[0].trim())
+                    } }
                     Pill("Files", enabled = free) { op("list") }
                     Pill("Git status", enabled = free) { op("status") }
                     Pill("Changes", enabled = free) { op("diff") }
@@ -387,28 +389,36 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
                     Pill("Push", enabled = free) { prompt = Prompt("Push this branch?", emptyList(), "Push", "Sends your commits to origin. A saved GitHub token is used if present.") { op("push") } }
                 }
                 ToolGroup("Build and run") {
-                    Pill("New file", enabled = free) { prompt = Prompt("New file", listOf("Path", "Content"), "Save") { v ->
-                        if (v[0].isNotBlank()) op("write", "${v[0].trim()}\n${v[1]}")
-                    } }
                     Pill("Tools", enabled = free) { op("tools") }
-                    val testCmd = when (project.projectType) {
-                        "node" -> "npm test"
-                        "python" -> "python -m unittest discover -v"
-                        else -> ""
+                    val profile = vm.projectProfiles[project.id]
+                    val testCmd = profile?.firstCommand("test")?.command.orEmpty()
+                    val buildCmd = profile?.firstCommand("build")?.command.orEmpty()
+                    val profileText = when {
+                        profile == null -> "Detecting project ecosystem and available tools…"
+                        profile.ecosystems.isEmpty() -> profile.notes.firstOrNull() ?: "No supported project configuration was detected."
+                        else -> buildString {
+                            append("Detected: " + profile.ecosystems.joinToString(", ") { it.label })
+                            profile.notes.forEach { append("\n" + it) }
+                            if (profile.missingCapabilities.isNotEmpty()) append("\nMissing: " + profile.missingCapabilities.joinToString(", "))
+                        }
                     }
-                    Pill("Run tests", enabled = free) {
-                        prompt = Prompt("Run tests", listOf("Command"), "Run", "Runs in Termux. You will be asked to approve it.", initial = listOf(testCmd)) {
+                    Text(profileText, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Pill("Run tests", enabled = free && testCmd.isNotEmpty()) {
+                        prompt = Prompt("Run tests", listOf("Command"), "Run",
+                            "Runs in the locally selected environment after you approve it. Nothing is installed automatically.",
+                            initial = listOf(testCmd)) {
                             if (it[0].isNotBlank()) op("run", it[0])
                         }
                     }
-                    Pill("Build", enabled = free) {
-                        prompt = Prompt("Build project", listOf("Command"), "Run", "Runs in Termux. You will be asked to approve it.",
-                            initial = listOf(when (project.projectType) { "node" -> "npm run build"; "python" -> "python -m compileall ."; else -> "" })) {
+                    Pill("Build", enabled = free && buildCmd.isNotEmpty()) {
+                        prompt = Prompt("Build project", listOf("Command"), "Run",
+                            "Runs in the locally selected environment after you approve it. Nothing is installed automatically.",
+                            initial = listOf(buildCmd)) {
                             if (it[0].isNotBlank()) op("run", it[0])
                         }
                     }
                     Pill("Run command", enabled = free) {
-                        prompt = Prompt("Run command", listOf("Command"), "Run", "Runs in Termux. It is not limited to this folder.") { op("run", it[0]) }
+                        prompt = Prompt("Run command", listOf("Command"), "Run", "Runs in the selected local environment. It is not limited to this folder.") { op("run", it[0]) }
                     }
                 }
                 ToolGroup("Output") {
@@ -444,7 +454,9 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
                             val name = line.substringAfter('\t')
                             val path = if (result.arg.isEmpty()) name else "${result.arg}/$name"
                             Row(
-                                Modifier.fillMaxWidth().clickable { op(if (folder) "list" else "read", path) }
+                                Modifier.fillMaxWidth().clickable {
+                                    if (folder) op("list", path) else vm.openTermuxFile(project, path)
+                                }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -458,14 +470,13 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
                         }
                     }
                 } else {
-                    if (result.op == "read") TextButton({ op("list", result.arg.substringBeforeLast('/', "")) }) { Text("Back to files") }
-                    if (result.op == "read" && result.ok) Row {
-                        TextButton({ prompt = Prompt("Edit ${result.arg}", listOf("Content"), "Save",
-                            initial = listOf(if (result.text == "Done.") "" else result.text)) { op("write", "${result.arg}\n${it[0]}") } }) { Text("Edit") }
-                        TextButton({ prompt = Prompt("Delete ${result.arg}?", emptyList(), "Delete", "This cannot be undone here.") { op("remove", result.arg) } }) { Text("Delete file") }
-                    }
                     Panel {
                         if (result.op == "run" && result.arg.isNotEmpty()) Text("Command: ${result.arg.take(200)}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        if (result.target.isNotEmpty()) Text("Environment: ${result.target}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        if (result.reason.isNotEmpty()) Text("Why: ${result.reason}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (result.requiredTools.isNotEmpty()) Text("Required tools: ${result.requiredTools.joinToString(", ")}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (result.missingTools.isNotEmpty()) Text("Missing dependencies: ${result.missingTools.joinToString(", ")}", color = colors.error, style = MaterialTheme.typography.bodySmall)
+                        result.resourceWarnings.forEach { Text("Resource warning: $it", color = warningColor(), style = MaterialTheme.typography.bodySmall) }
                         if (result.arg.isNotEmpty() && result.op != "run") Text(result.arg, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                         if (result.op == "run") Text(if (result.ok) "Exit code 0" else "Failed", color = if (result.ok) colors.tertiary else colors.error, style = MaterialTheme.typography.labelMedium)
                         SelectionContainer {
