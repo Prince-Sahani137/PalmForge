@@ -27,13 +27,21 @@ android {
     }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            isDebuggable = false
+            isJniDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
     }
     lint {
-        // Skip lint-vital during assembleRelease so local and offline release builds stay fast.
-        checkReleaseBuilds = false
+        // Release builds fail on lint errors (not warnings) so release regressions are caught.
+        checkReleaseBuilds = true
+        abortOnError = true
+        warningsAsErrors = false
+        // The Termux bash path is intentionally fixed by Termux's RUN_COMMAND contract.
+        disable += setOf("SdCardPath")
     }
 }
 dependencies {

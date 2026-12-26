@@ -34,7 +34,7 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 | 7 | P1 | ZIP/import | `project.sh importzip` used `unzip -qo` directly into the project directory without validating paths, symlinks, entry sizes/counts, nesting, or preventing overwrite. | Validate every entry, block traversal/absolute/symlink/duplicates/oversized/bombs, stage in isolated dir, check final paths, atomic promotion, cleanup and archive tests. | FIXED AND TESTED (Stage 4) |
 | 8 | P1 | Credentials | `redact()` covers a few patterns but not all query parameters, headers, JSON fields, URL credentials or exception paths; audit/log review across providers, relay, Git and MCP needed. | Central redaction for query/URL/header/token forms, no secrets in argv/logs/audit/exception text, tests. | FIXED AND TESTED (Stage 5) |
 | 9 | P1 | CI/release | Workflow used mutable action tags, combined build/test/signing in one job with signing secrets exposed to that job, and did not explicitly separate validation from signing or inspect artifacts. | Pin third-party actions to commit SHAs, least-privilege permissions, separate validation and signing jobs, signing only on trusted refs, artifact checks, no secret output. | FIXED AND TESTED (Stage 5) |
-| 10 | P1 | Android hardening | Release config had `lint { checkReleaseBuilds = false }`; manifest/backup/network security/exported components and WebView/FileProvider hardening need review. | Review R8/lint/manifest/backup/network config/exports/WebView/FileProvider, enable safe hardening without breaking OpenCode/Termux, document changes. | PLANNED (Stage 6) |
+| 10 | P1 | Android hardening | Release config had `lint { checkReleaseBuilds = false }`, R8/shrinking disabled, no explicit cleartext denial; manifest/backup/network security/exported components and WebView/FileProvider needed review. | Review R8/lint/manifest/backup/network config/exports/WebView/FileProvider, enable safe hardening without breaking OpenCode/Termux, document changes. | FIXED AND TESTED (Stage 6) |
 
 ## Stage 1 — approvals and shell execution
 
@@ -272,3 +272,59 @@ Status values: `PLANNED`, `IN PROGRESS`, `FIXED AND TESTED`, `FIXED, MANUAL TEST
 - `./gradlew --offline assembleDebug` — passed.
 - `.github/workflows/android-apk.yml` parsed with PyYAML.
 - `bash -n app/src/main/assets/project.sh` — passed.
+
+
+## Stage 6 — Android release hardening and regression tests
+
+### Review findings
+- `app/build.gradle.kts` explicitly disabled release lint (`checkReleaseBuilds = false`) and the
+  release build used `isMinifyEnabled = false` with no resource shrinking.
+- `net.xml` had no base config and allowed cleartext to `127.0.0.1` without restricting
+  subdomains; `usesCleartextTraffic` was not explicitly denied on the application.
+- Manifest review: only `MainActivity` is exported (required for the launcher intent-filter); the
+  three app receivers (`TermuxResult`, `InstallResult`, `ServerExit`) are `exported=false`.
+  There is no WebView and no app-declared `FileProvider`/provider. The merged release manifest
+  adds AndroidX's non-exported `androidx.startup.InitializationProvider` and
+  `androidx.profileinstaller.ProfileInstallReceiver`, which is protected by the signature/privileged
+  `android.permission.DUMP` permission. The mutable `PendingIntent` used for Termux
+  `RUN_COMMAND` is required by Termux's API and delivered only to non-exported receivers.
+- Backup hardening from Stage 5 (`allowBackup=false`, `fullBackupContent`, `dataExtractionRules`
+  excluding every data domain) remains in place.
+
+### Changes
+- `app/build.gradle.kts`: release build now sets `isDebuggable=false`, `isJniDebuggable=false`,
+  `isMinifyEnabled=true`, `isShrinkResources=true`, uses `proguard-android-optimize.txt` plus
+  `app/proguard-rules.pro`, and enables release lint (`checkReleaseBuilds=true`, `abortOnError=true`,
+  `warningsAsErrors=false`). Only the intentional Termux `SdCardPath` warning is disabled.
+- `app/proguard-rules.pro` (new): keeps `SourceFile`/`LineNumberTable` attributes for readable
+  crash reports with renamed source files; no reflection/native keep rules are needed (the app has
+  none and AndroidX/Compose ship consumer rules).
+- `app/src/main/res/xml/net.xml`: explicit base config with cleartext denied and system trust
+  anchors; only `127.0.0.1` (no subdomains) gets a cleartext exception for the local OpenCode
+  server.
+- `app/src/main/AndroidManifest.xml`: explicit `android:usesCleartextTraffic="false"` alongside
+  the network security config and existing backup exclusions.
+- `app/src/test/java/dev/aienv/AndroidHardeningTest.kt` (new): regression checks for release
+  R8/shrink/non-debuggable/lint/signing-from-env config, manifest exports/backup/cleartext config
+  and absence of WebView/FileProvider, loopback-only network config and complete backup exclusions.
+
+### Tests and verification
+- `./gradlew --offline testDebugUnitTest` — 89 tests, 0 failures (includes 3 new
+  `AndroidHardeningTest` tests).
+- `node --test relay/whatsapp-relay.test.mjs` — 9 passed.
+- `./gradlew --offline lintRelease` — 0 errors, 2 warnings (`OldTargetApi` for targetSdk 35 and
+  `ObsoleteSdkInt` for `mipmap-anydpi-v26` with minSdk 26), plus 2 Compose informational notices.
+- `./gradlew --offline assembleDebug assembleRelease` — passed. Release APK is R8-minified and
+  resource-shrunk; produced `app-release-unsigned.apk` locally because no signing environment was
+  configured. `aapt2` inspection confirmed package `dev.aienv` v0.21 (versionCode 22), minSdk 26,
+  targetSdk 35, no `debuggable` flag, `allowBackup=false`, backup/data-extraction rules,
+  `usesCleartextTraffic=false` and the network security config; `apksigner verify` confirms the
+  local artifact is unsigned as expected.
+- `bash -n app/src/main/assets/project.sh` — passed.
+
+### Manual / residual test limitations
+- No instrumented or on-device runtime test was run for this stage; R8-shrunk release behavior
+  (OpenCode/Termux flows, Compose UI) must be smoke-tested on a device and the signed-release CI
+  workflow must run with real repository secrets before release.
+- Existing non-blocking lint warnings remain (`OldTargetApi`, `ObsoleteSdkInt`); the release
+  signing path with a real keystore and the CI signing/release jobs were not executed locally.
