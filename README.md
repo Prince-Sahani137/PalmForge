@@ -118,8 +118,6 @@ Open this link on your phone:
 
 On the release page, tap the file named **`PalmForge-v0.21.apk`** (or the newest version listed). The file is about 7 MB.
 
-> **What is an APK?** It is the Android app file, like an `.exe` on Windows. PalmForge is not on the Play Store, so you install it directly from GitHub.
-
 ### Step 2 — Install it on your phone
 
 1. Open your phone's **Downloads** (or the notification that says the download finished).
