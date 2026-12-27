@@ -406,7 +406,7 @@ private data class Choice(val provider: String, val id: String, val name: String
 @Composable
 private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close: () -> Unit) {
     var query by remember { mutableStateOf(initial) }
-    var freeOnly by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("All") }
     val all = CATALOG.flatMap { p ->
         vm.catalog[p.id].orEmpty().map { id ->
             val cost = costStatus(p.id, id)
@@ -417,7 +417,11 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
         Choice(it, query.trim(), "Use \"${query.trim()}\"", providerFor(it).name,
             costStatus(it, query.trim()) == CostStatus.FREE_CONFIRMED)
     }
-    val shown = typed.filter { !freeOnly || it.free } + all.filter { (!freeOnly || it.free) && (it.id.contains(query, true) || it.name.contains(query, true) || it.detail.contains(query, true)) }
+    val shown = (typed + all.filter { (it.id.contains(query, true) || it.name.contains(query, true) || it.detail.contains(query, true)) }).filter {
+        when (filter) { "Free only" -> it.free; "Custom" -> it.provider == CUSTOM; else -> true }
+    }
+    // Selected provider first, then Custom, then catalogue order. Free models lead each group.
+    val groups = shown.groupBy { it.provider }.entries.sortedBy { if (it.key == vm.providerId) 0 else if (it.key == CUSTOM) 1 else 2 }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxHeight(0.8f).padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -427,24 +431,30 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search models") },
             singleLine = true, shape = RoundedCornerShape(10.dp))
         Row(Modifier, Arrangement.spacedBy(8.dp)) {
-            Pill("All", !freeOnly) { freeOnly = false }
-            Pill("Free only", freeOnly) { freeOnly = true }
+            listOf("All", "Free only", "Custom").forEach { f -> Pill(f, filter == f) { filter = f } }
         }
-        if (shown.isEmpty()) Text(if (vm.keyed.isEmpty()) "Add a provider key first." else "No models to show.", color = colors.onSurfaceVariant)
+        if (shown.isEmpty()) Text(if (filter == "Custom") "Add your server under Providers, then Custom." else if (vm.keyed.isEmpty()) "Add a provider key first." else "No models to show.", color = colors.onSurfaceVariant)
+        if (shown.isEmpty() && (filter == "Custom" || vm.keyed.isEmpty())) Button(providers) { Text("Set up a provider") }
         LazyColumn {
-            items(shown) { c ->
+            groups.forEach { (provider, models) ->
+            item {
+                Text("${providerFor(provider).name} · ${models.size}", Modifier.padding(top = 16.dp, bottom = 4.dp),
+                    color = colors.primary, style = MaterialTheme.typography.labelLarge)
+            }
+            items(models.sortedByDescending { it.free }) { c ->
                 val selected = c.id == vm.model && c.provider == vm.providerId
                 val cost = costStatus(c.provider, c.id)
                 Row(Modifier.fillMaxWidth().clickable { vm.choose(c.provider, c.id); close() }.padding(vertical = 12.dp),
                     Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                         Text(c.name, style = MaterialTheme.typography.titleSmall)
-                        Text("${c.detail} · ${cost.label}", color = if (c.free) colors.primary else colors.onSurfaceVariant,
+                        Text(cost.label, color = if (c.free) colors.primary else colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     if (selected) Symbol(R.drawable.ic_check, "Selected", tint = colors.primary)
                 }
                 HorizontalDivider(color = colors.outlineVariant)
+            }
             }
         }
     }
@@ -453,9 +463,19 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
 @Composable
 fun ColumnScope.Setup(vm: ChatModel, initial: String) {
     var open by remember(initial) { mutableStateOf(initial) }
+    var tab by remember(initial) { mutableStateOf("Providers") }
     var freeOnly by remember { mutableStateOf(false) }
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Providers", "Agent", "Security").forEach { t ->
+                if (tab == t) Button({}, Modifier.weight(1f)) { Text(t, maxLines = 1) }
+                else OutlinedButton({ tab = t }, Modifier.weight(1f)) { Text(t, maxLines = 1) }
+            }
+        }
+        if (tab == "Agent") {
         Text("Coding agent", style = MaterialTheme.typography.titleMedium)
+        Text("OpenCode runs in Termux. Install it once; restart it after changing providers.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         OpenCodeInstall()
         TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop OpenCode server") }
         Text("Runtime", style = MaterialTheme.typography.titleMedium)
@@ -463,6 +483,12 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
             Text("${component.label}: ${state.state}" + if (state.detail.isNotEmpty()) " — ${state.detail}" else "",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
+        GitCredentialCard(vm)
+        }
+        if (tab == "Security") {
+        Text("Stop and reset", style = MaterialTheme.typography.titleMedium)
+        Text("Emergency stop halts running work. Revoke makes PalmForge ask again.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ vm.emergencyStop() }) { Text("Emergency stop") }
             OutlinedButton({ vm.revokeAllPermissions() }) { Text("Revoke all approvals") }
@@ -476,29 +502,52 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
                 }
             }
         }
-        GitCredentialCard(vm)
-        Text("Model providers", style = MaterialTheme.typography.titleMedium)
-        Text("Add a key for as many as you like. Terms checked $CHECKED.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        Pill("Free only", freeOnly) { freeOnly = !freeOnly }
-        CATALOG.filter { !freeOnly || it.tier == Tier.FREE_MODELS || it.tier == Tier.FREE_TIER }.forEach { p ->
-            ProviderCard(vm, p, open == p.id) { open = if (open == p.id) "" else p.id }
-        }
         if (vm.allowed.isNotEmpty()) {
             Text("Always allowed: ${vm.allowed.joinToString { it.substringAfter('\n').replace('\n', ' ') + " (in " + it.substringBefore('\n') + ")" }}")
             TextButton({ vm.resetAllowed() }) { Text("Ask me again") }
         }
-        Text("Approval TTL (minutes)", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        var ttlMinutes by remember { mutableStateOf(vm.settings.editorApprovalTtlMinutes) }
-        OutlinedTextField(
-            value = ttlMinutes.toString(),
-            onValueChange = { ttlMinutes = it.trim().toLongOrNull()?.let { if (it in 1..60) it else vm.settings.editorApprovalTtlMinutes } ?: ttlMinutes },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Minutes") },
-            singleLine = true,
-            shape = CardShape
-        )
-        vm.notice = if (ttlMinutes in 1..60) "" else "Value must be 1‑60 minutes"
+        Text("Approval timeout", style = MaterialTheme.typography.titleMedium)
+        Text("How long a pending approval request stays valid before it expires. Applies to requests created after saving.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        var ttlText by remember { mutableStateOf(vm.settings.editorApprovalTtlMinutes.toString()) }
+        var ttlError by remember { mutableStateOf("") }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = ttlText,
+                onValueChange = { input -> ttlText = input.filter { it.isDigit() }.take(4); ttlError = "" },
+                modifier = Modifier.weight(1f),
+                label = { Text("Minutes (1–1440)") },
+                singleLine = true,
+                shape = CardShape
+            )
+            Button({
+                val minutes = ttlText.toLongOrNull()
+                if (minutes == null || minutes !in 1L..1440L) {
+                    ttlError = "Enter a number from 1 to 1440 minutes."
+                } else {
+                    vm.setApprovalTtlMinutes(minutes)
+                    ttlText = minutes.toString()
+                    ttlError = ""
+                }
+            }) { Text("Save") }
+        }
+        if (ttlError.isNotEmpty()) Text(ttlError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        Text("Current: ${vm.settings.editorApprovalTtlMinutes} minute" + (if (vm.settings.editorApprovalTtlMinutes == 1L) "" else "s"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        }
+        if (tab == "Providers") {
+        Text("Model providers", style = MaterialTheme.typography.titleMedium)
+        Text("Add a key for as many as you like. Terms checked $CHECKED.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        Pill("Free only", freeOnly) { freeOnly = !freeOnly }
+        val (connected, others) = CATALOG.filter { it.id in vm.keyed || !freeOnly || it.tier == Tier.FREE_MODELS || it.tier == Tier.FREE_TIER }
+            .partition { it.id in vm.keyed }
+        listOf("Connected" to connected, "Add a provider" to others).forEach { (heading, list) ->
+            if (list.isNotEmpty()) Text("$heading (${list.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            list.forEach { p ->
+                key(p.id) { ProviderCard(vm, p, open == p.id) { open = if (open == p.id) "" else p.id } }
+            }
+        }
+        }
     }
 }
 

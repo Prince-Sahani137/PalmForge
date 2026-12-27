@@ -145,8 +145,10 @@ fun validateProviderBase(base: String): String? {
         return "Base URL contains invalid characters."
     }
     val uri = runCatching { java.net.URI(base) }.getOrNull() ?: return "Invalid base URL."
-    if (!uri.scheme.equals("https", ignoreCase = true)) return "Base URL must start with https://"
+    val https = uri.scheme.equals("https", ignoreCase = true)
+    if (!https && !uri.scheme.equals("http", ignoreCase = true)) return "Base URL must start with https://"
     if (uri.host.isNullOrBlank()) return "Base URL must include a host."
+    if (!https && uri.host != "127.0.0.1") return "Base URL must start with https:// (http is allowed only for 127.0.0.1)."
     if (uri.userInfo != null) return "Base URL must not contain a username or password."
     if (uri.query != null || uri.fragment != null) return "Base URL must not contain a query or fragment."
     return null

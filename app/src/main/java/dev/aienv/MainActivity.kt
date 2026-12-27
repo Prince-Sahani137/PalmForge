@@ -33,7 +33,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
     val permissions = PermissionEngine(store)
     val jobs = JobManager(store)
-    private val approvals = ApprovalQueue()
+    private val approvals = ApprovalQueue().also { it.ttlMs = settings.editorApprovalTtl }
     private data class ApprovalAction(
         val request: PermissionRequest, val label: String,
         val run: (() -> Unit)? = null, val waiter: CompletableDeferred<Boolean>? = null,
@@ -193,6 +193,14 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         approvalActions[entry.id] = action
         refreshPending()
         return entry
+    }
+
+    /** Saves the approval timeout (1–1440 minutes) and applies it to new approvals immediately. */
+    fun setApprovalTtlMinutes(minutes: Long) {
+        val clamped = minutes.coerceIn(1L, 1440L)
+        settings.editorApprovalTtlMinutes = clamped
+        approvals.ttlMs = settings.editorApprovalTtl
+        notice = "Approvals will now expire after $clamped minute" + (if (clamped == 1L) "" else "s") + "."
     }
 
     /** Drops due approvals; called by the UI timer so waiters are rejected without user action. */
@@ -392,6 +400,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 KEY_ENV.entries.filter { settings.hasKey(it.key) && settings.key(it.key).isNotEmpty() }
                     .joinToString("\n") { (pid, env) -> "$env=${settings.key(pid)}" },
                 mcpEnvForOpenCode(),
+                customAgentEnv(
+                    settings.customUrl,
+                    if (settings.hasKey(CUSTOM)) settings.key(CUSTOM) else "",
+                    settings.models(CUSTOM) + listOfNotNull(model.takeIf { providerId == CUSTOM && it.isNotEmpty() }),
+                ),
             ).filter { it.isNotEmpty() }.joinToString("\n")
             // The target was selected and validated locally by the router; Agent never installs anything.
             Agent.start(getApplication(), keys, folder, plan.target)
@@ -2786,7 +2799,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val key = settings.key(providerId)
         if (busy || text.isBlank()) return false
         if (agentSelected) {
-            if (providerId == CUSTOM) { notice = "OpenCode cannot use a custom endpoint here. Switch to Chat or pick another model."; return false }
             if (starting) { notice = "OpenCode is still starting."; return false }
             agentMode = true
             return sendAgent(text)

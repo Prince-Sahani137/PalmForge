@@ -68,6 +68,18 @@ class ApprovalTest {
         assertNull(q.peek(a.id))
     }
 
+    @Test fun changingQueueTtlAppliesToNewApprovals() {
+        val q = queue(ttl = 60_000L)
+        val old = q.add(req("ls"), "old", "chat")!!
+        assertEquals(old.createdAt + 60_000L, old.expiresAt)
+        q.ttlMs = 10 * 60_000L
+        val fresh = q.add(req("pwd"), "fresh", "chat")!!
+        assertEquals(fresh.createdAt + 10 * 60_000L, fresh.expiresAt)
+        now += 60_001L
+        assertEquals(listOf(old.id), q.expireDue().map { it.id })
+        assertNotNull(q.peek(fresh.id))
+    }
+
     @Test fun cancellationAndSessionCleanupStopWaiters() {
         val q = queue()
         val a = q.add(req("ls"), "A", "chat:1:p1")!!

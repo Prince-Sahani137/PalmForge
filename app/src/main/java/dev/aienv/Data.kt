@@ -30,10 +30,10 @@ class Settings(context: Context) {
         get() = p.getString("opencode_model", "")!!
         set(v) = p.edit().putString("opencode_model", v).apply()
 
-    /** Approval TTL stored in minutes; converted to milliseconds when read. */
+    /** Approval TTL stored in minutes (1–1440); converted to milliseconds when read. */
     var editorApprovalTtlMinutes: Long
-        get() = p.getLong("editor_approval_ttl_min", 2L).let { if (it < 1L) 1L else it }
-        set(v) = p.edit().putLong("editor_approval_ttl_min", v).apply()
+        get() = p.getLong("editor_approval_ttl_min", 2L).coerceIn(1L, 1440L)
+        set(v) = p.edit().putLong("editor_approval_ttl_min", v.coerceIn(1L, 1440L)).apply()
     /** Approval TTL in milliseconds; derived from [editorApprovalTtlMinutes]. */
     val editorApprovalTtl: Long
         get() = editorApprovalTtlMinutes * 60_000L

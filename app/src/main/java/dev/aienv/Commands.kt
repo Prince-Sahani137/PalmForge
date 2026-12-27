@@ -1,5 +1,8 @@
 package dev.aienv
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /** Name, what it does, and whether it needs text after it. */
 val COMMANDS = listOf(
     Triple("/new", "Start a new chat", false),
@@ -31,9 +34,30 @@ fun parseCommand(text: String): Pair<String, String>? {
 
 /** OpenCode's name for a model from our catalogue, or "" when it cannot use that provider. */
 fun agentRef(provider: String, model: String): String {
-    if (provider == CUSTOM || model.isEmpty()) return ""
+    if (model.isEmpty()) return ""
     val id = when (provider) { "fireworks" -> "fireworks-ai"; "moonshot" -> "moonshotai"; else -> provider }
     return "$id/${model.removePrefix("models/")}"
+}
+
+/**
+ * Environment lines that register the Custom endpoint with OpenCode as provider "custom".
+ * The config only references the key by variable name. Local servers may have no key.
+ */
+fun customAgentEnv(url: String, key: String, models: List<String>): String {
+    if (validateProviderBase(url) != null || models.isEmpty()) return ""
+    val entries = JSONObject()
+    models.map { it.removePrefix("models/") }.distinct().forEach {
+        entries.put(it, JSONObject().put("name", it).put("tool_call", true))
+    }
+    val provider = JSONObject()
+        .put("name", "Custom")
+        .put("npm", "@ai-sdk/openai-compatible")
+        .put("env", JSONArray().put("PALMFORGE_CUSTOM_KEY"))
+        .put("options", JSONObject().put("baseURL", url).put("apiKey", "{env:PALMFORGE_CUSTOM_KEY}"))
+        .put("models", entries)
+    val config = JSONObject().put("provider", JSONObject().put(CUSTOM, provider))
+    val secret = key.filterNot { it == '\n' || it == '\r' }.ifEmpty { "local" }
+    return "PALMFORGE_CUSTOM_KEY=$secret\nOPENCODE_CONFIG_CONTENT=$config"
 }
 
 /** Environment variables OpenCode reads keys from. */

@@ -49,7 +49,7 @@ val CATALOG = listOf(
     ProviderInfo("deepinfra", "DeepInfra", "https://api.deepinfra.com/v1/openai", Tier.UNCHECKED, "Pricing and limits have not been checked."),
     ProviderInfo("sambanova", "SambaNova", "https://api.sambanova.ai/v1", Tier.UNCHECKED, "Pricing and limits have not been checked."),
     ProviderInfo("moonshot", "Moonshot", "https://api.moonshot.ai/v1", Tier.UNCHECKED, "Pricing and limits have not been checked."),
-    ProviderInfo(CUSTOM, "Custom", "", Tier.OWN, "Any OpenAI-compatible https address."),
+    ProviderInfo(CUSTOM, "Custom", "", Tier.OWN, "Any OpenAI-compatible address. For a server on this phone use http://127.0.0.1."),
 )
 
 fun providerFor(id: String) = CATALOG.firstOrNull { it.id == id } ?: CATALOG.last()
