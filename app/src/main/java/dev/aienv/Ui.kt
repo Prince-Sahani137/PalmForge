@@ -103,7 +103,7 @@ fun App(vm: ChatModel = viewModel()) {
     BackHandler(drawer.isOpen && !vm.editorOpen) { scope.launch { drawer.close() } }
     ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = !vm.editorOpen, drawerContent = {
         ModalDrawerSheet(Modifier.width(300.dp), drawerContainerColor = colors.surfaceContainerLow) {
-            Drawer(vm, { id -> vm.openChat(id); go("") }, ::go)
+            Drawer(vm, page, { id -> vm.openChat(id); go("") }, ::go)
         }
     }) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -133,9 +133,13 @@ fun App(vm: ChatModel = viewModel()) {
             }
             if (page.isEmpty() && vm.messages.isNotEmpty()) HorizontalDivider(color = colors.outlineVariant)
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
-                if (vm.notice.isNotEmpty()) Text(vm.notice, Modifier.padding(top = 8.dp).fillMaxWidth().clip(CardShape)
-                    .background(colors.surfaceContainer).heightIn(max = 120.dp).verticalScroll(rememberScrollState()).padding(12.dp),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (vm.notice.isNotEmpty()) Row(Modifier.padding(top = 8.dp).fillMaxWidth().clip(CardShape)
+                    .background(colors.surfaceContainer), verticalAlignment = Alignment.CenterVertically) {
+                    Text(vm.notice, Modifier.weight(1f).heightIn(max = 120.dp).verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    TextButton({ vm.notice = "" }) { Text("Dismiss") }
+                }
                 when (page) {
                     "Settings" -> Setup(vm, connect)
                     "Phone" -> Phone()
@@ -263,33 +267,30 @@ private fun group(updated: Long): String {
 }
 
 @Composable
-private fun Drawer(vm: ChatModel, open: (String?) -> Unit, go: (String) -> Unit) {
+private fun Drawer(vm: ChatModel, page: String, open: (String?) -> Unit, go: (String) -> Unit) {
     var search by remember { mutableStateOf("") }
     var archived by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val shown = vm.chats.filter { it.archived == archived && it.title.contains(search.trim(), true) }
     Column(Modifier.fillMaxHeight()) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainer)
-                .border(outline(), RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+            Button({ open(null) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !vm.busy, shape = CardShape) {
+                Symbol(R.drawable.ic_new_chat, null, 18)
+                Spacer(Modifier.width(8.dp))
+                Text("New chat")
+            }
+            Row(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer)
+                .border(outline(), CardShape).padding(horizontal = 12.dp, vertical = 12.dp),
                 Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Symbol(R.drawable.ic_search, null, 18, colors.onSurfaceVariant)
                 BasicTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
                     decorationBox = { inner ->
-                        if (search.isEmpty()) Text("Search conversations", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (search.isEmpty()) Text("Search conversations", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         inner()
                     })
             }
-            Spacer(Modifier.height(8.dp))
-            DrawerRow(R.drawable.ic_new_chat, "New chat", enabled = !vm.busy) { open(null) }
-            DrawerRow(R.drawable.ic_folder, "Projects") { go("Projects") }
-            DrawerRow(R.drawable.ic_terminal, "Integrations") { go("Integrations") }
-            DrawerRow(R.drawable.ic_commands, "Memory") { go("Memory") }
-            DrawerRow(R.drawable.ic_chat, "Messaging") { go("Messaging") }
-            DrawerRow(R.drawable.ic_shield, "Device mode") { go("Device mode") }
-            DrawerRow(R.drawable.ic_phone, "Phone stats") { go("Phone") }
-            DrawerRow(R.drawable.ic_archive, if (archived) "Back to chats" else "Archived chats") { archived = !archived }
+            Segmented(listOf("Chats", "Archived"), if (archived) "Archived" else "Chats") { archived = it == "Archived" }
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             if (shown.isEmpty()) item {
@@ -302,6 +303,22 @@ private fun Drawer(vm: ChatModel, open: (String?) -> Unit, go: (String) -> Unit)
                     if (i == 0 || group(shown[i - 1].updated) != label) Text(label, Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     ChatRow(vm, c, vm.messages.isNotEmpty() && c.id == vm.currentChat) { open(c.id) }
+                }
+            }
+        }
+        HorizontalDivider(color = colors.outlineVariant)
+        // Tools sit in a grid at the bottom so the chat list keeps most of the height.
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
+            listOf(
+                listOf(Triple(R.drawable.ic_folder, "Projects", "Projects"), Triple(R.drawable.ic_commands, "Memory", "Memory"),
+                    Triple(R.drawable.ic_terminal, "Integrations", "Integrations")),
+                listOf(Triple(R.drawable.ic_chat, "Messaging", "Messaging"), Triple(R.drawable.ic_shield, "Device", "Device mode"),
+                    Triple(R.drawable.ic_phone, "Phone", "Phone")),
+            ).forEach { row ->
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+                    row.forEach { (icon, label, target) ->
+                        ToolTile(icon, label, page == target, Modifier.weight(1f)) { go(target) }
+                    }
                 }
             }
         }
@@ -324,13 +341,13 @@ private fun Drawer(vm: ChatModel, open: (String?) -> Unit, go: (String) -> Unit)
 }
 
 @Composable
-private fun DrawerRow(icon: Int, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun ToolTile(icon: Int, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 40.dp)
-        .clip(RoundedCornerShape(8.dp)).clickable(enabled = enabled, onClick = onClick),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Symbol(icon, null, 18, c.onSurfaceVariant)
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = if (enabled) c.onSurface else c.onSurfaceVariant)
+    Column(modifier.clip(CardShape).background(if (selected) c.surfaceContainerHighest else Color.Transparent)
+        .clickable(onClick = onClick).padding(vertical = 10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+        Symbol(icon, null, 20, if (selected) c.tertiary else c.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) c.onSurface else c.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -338,6 +355,7 @@ private fun DrawerRow(icon: Int, label: String, enabled: Boolean = true, onClick
 private fun ChatRow(vm: ChatModel, c: Conversation, selected: Boolean, open: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clip(CardShape).background(if (selected) colors.surfaceContainerHigh else Color.Transparent),
         verticalAlignment = Alignment.CenterVertically) {
@@ -350,11 +368,12 @@ private fun ChatRow(vm: ChatModel, c: Conversation, selected: Boolean, open: () 
                 DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
                 DropdownMenuItem({ Text(if (c.archived) "Unarchive" else "Archive") },
                     { menu = false; vm.archiveChat(c.id, !c.archived) }, enabled = !vm.busy)
-                DropdownMenuItem({ Text("Delete") }, { menu = false; vm.deleteChat(c.id) }, enabled = !vm.busy)
+                DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true }, enabled = !vm.busy)
             }
         }
     }
     if (renaming) RenameDialog(c.title, { renaming = false }) { vm.renameChat(c.id, it) }
+    if (deleting) Confirm("Delete this chat?", c.title, "Delete", { deleting = false }) { vm.deleteChat(c.id) }
 }
 
 private val LISTS = setOf("/model", "/provider", "/connect")
@@ -465,36 +484,77 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
     var open by remember(initial) { mutableStateOf(initial) }
     var tab by remember(initial) { mutableStateOf("Providers") }
     var freeOnly by remember { mutableStateOf(false) }
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Providers", "Agent", "Security").forEach { t ->
-                if (tab == t) Button({}, Modifier.weight(1f)) { Text(t, maxLines = 1) }
-                else OutlinedButton({ tab = t }, Modifier.weight(1f)) { Text(t, maxLines = 1) }
+    var search by remember { mutableStateOf("") }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+        Segmented(listOf("Providers", "Agent", "Security"), tab) { tab = it }
+        if (tab == "Agent") {
+            Panel {
+                Text("Coding agent", style = MaterialTheme.typography.titleMedium)
+                Text("OpenCode runs in Termux. Install it once; restart it after changing providers.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                OpenCodeInstall()
+                OutlinedButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop OpenCode server") }
+            }
+            Panel {
+                Text("Runtime", style = MaterialTheme.typography.titleMedium)
+                RuntimeSupervisor.all().forEach { (component, state) ->
+                    Column {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(component.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text("${state.state}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (state.detail.isNotEmpty()) Text("${state.detail}", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            GitCredentialCard(vm)
+        }
+        if (tab == "Security") SecuritySettings(vm)
+        if (tab == "Providers") {
+            Text("Model providers", style = MaterialTheme.typography.titleMedium)
+            Text("Add a key for as many as you like. Terms checked $CHECKED.", color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search providers") },
+                singleLine = true, shape = CardShape)
+            Pill("Free only", freeOnly) { freeOnly = !freeOnly }
+            val (connected, others) = CATALOG.filter { it.name.contains(search.trim(), true) }
+                .filter { it.id in vm.keyed || !freeOnly || it.tier == Tier.FREE_MODELS || it.tier == Tier.FREE_TIER }
+                .partition { it.id in vm.keyed }
+            if (connected.isEmpty() && others.isEmpty()) Text("No provider matches.", color = colors.onSurfaceVariant)
+            listOf("Connected" to connected, "Add a provider" to others).forEach { (heading, list) ->
+                if (list.isNotEmpty()) Text("$heading (${list.size})", style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                list.forEach { p ->
+                    key(p.id) { ProviderCard(vm, p, open == p.id) { open = if (open == p.id) "" else p.id } }
+                }
             }
         }
-        if (tab == "Agent") {
-        Text("Coding agent", style = MaterialTheme.typography.titleMedium)
-        Text("OpenCode runs in Termux. Install it once; restart it after changing providers.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        OpenCodeInstall()
-        TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop OpenCode server") }
-        Text("Runtime", style = MaterialTheme.typography.titleMedium)
-        RuntimeSupervisor.all().forEach { (component, state) ->
-            Text("${component.label}: ${state.state}" + if (state.detail.isNotEmpty()) " — ${state.detail}" else "",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun SecuritySettings(vm: ChatModel) {
+    val colors = MaterialTheme.colorScheme
+    var revoking by remember { mutableStateOf(false) }
+    Panel {
+        Text("Emergency stop", style = MaterialTheme.typography.titleMedium)
+        Text("Stops OpenCode, the current reply, Telegram and WhatsApp. Nothing is deleted. Project commands keep running.",
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        // Red in both themes, and no confirmation: stopping has to be one tap.
+        Button({ vm.emergencyStop() }, Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = CardShape,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White)) {
+            Symbol(R.drawable.ic_stop, null, 20)
+            Spacer(Modifier.width(8.dp))
+            Text("Emergency stop", style = MaterialTheme.typography.titleMedium)
         }
-        GitCredentialCard(vm)
-        }
-        if (tab == "Security") {
-        Text("Stop and reset", style = MaterialTheme.typography.titleMedium)
-        Text("Emergency stop halts running work. Revoke makes PalmForge ask again.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ vm.emergencyStop() }) { Text("Emergency stop") }
-            OutlinedButton({ vm.revokeAllPermissions() }) { Text("Revoke all approvals") }
-        }
+    }
+    Panel {
+        Text("Approvals", style = MaterialTheme.typography.titleMedium)
+        if (vm.policies.isEmpty() && vm.allowed.isEmpty()) Text("Nothing saved. PalmForge asks every time.",
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         if (vm.policies.isNotEmpty()) {
-            Text("Saved approvals (${vm.policies.size})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Saved approvals (${vm.policies.size})", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             vm.policies.take(20).forEach { p ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(p.describe(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -503,14 +563,26 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
             }
         }
         if (vm.allowed.isNotEmpty()) {
-            Text("Always allowed: ${vm.allowed.joinToString { it.substringAfter('\n').replace('\n', ' ') + " (in " + it.substringBefore('\n') + ")" }}")
+            Text("Always allowed: ${vm.allowed.joinToString { it.substringAfter('\n').replace('\n', ' ') + " (in " + it.substringBefore('\n') + ")" }}",
+                style = MaterialTheme.typography.bodySmall)
             TextButton({ vm.resetAllowed() }) { Text("Ask me again") }
         }
+        OutlinedButton({ revoking = true }) { Text("Revoke all approvals", color = colors.error) }
+    }
+    Panel {
         Text("Approval timeout", style = MaterialTheme.typography.titleMedium)
-        Text("How long a pending approval request stays valid before it expires. Applies to requests created after saving.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        var ttlText by remember { mutableStateOf(vm.settings.editorApprovalTtlMinutes.toString()) }
+        Text("How long a request waits for your answer. Applies to new requests.",
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        var current by remember { mutableStateOf(vm.settings.editorApprovalTtlMinutes.toString()) }
+        var ttlText by remember { mutableStateOf(current) }
         var ttlError by remember { mutableStateOf("") }
+        fun apply(minutes: Long) {
+            vm.setApprovalTtlMinutes(minutes)
+            current = minutes.toString(); ttlText = current; ttlError = ""
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(5L, 15L, 60L).forEach { m -> Pill("$m min", current == m.toString()) { apply(m) } }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = ttlText,
@@ -518,43 +590,25 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
                 modifier = Modifier.weight(1f),
                 label = { Text("Minutes (1–1440)") },
                 singleLine = true,
-                shape = CardShape
+                shape = CardShape,
             )
             Button({
                 val minutes = ttlText.toLongOrNull()
-                if (minutes == null || minutes !in 1L..1440L) {
-                    ttlError = "Enter a number from 1 to 1440 minutes."
-                } else {
-                    vm.setApprovalTtlMinutes(minutes)
-                    ttlText = minutes.toString()
-                    ttlError = ""
-                }
+                if (minutes == null || minutes !in 1L..1440L) ttlError = "Enter a number from 1 to 1440 minutes."
+                else apply(minutes)
             }) { Text("Save") }
         }
-        if (ttlError.isNotEmpty()) Text(ttlError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-        Text("Current: ${vm.settings.editorApprovalTtlMinutes} minute" + (if (vm.settings.editorApprovalTtlMinutes == 1L) "" else "s"),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-        }
-        if (tab == "Providers") {
-        Text("Model providers", style = MaterialTheme.typography.titleMedium)
-        Text("Add a key for as many as you like. Terms checked $CHECKED.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-        Pill("Free only", freeOnly) { freeOnly = !freeOnly }
-        val (connected, others) = CATALOG.filter { it.id in vm.keyed || !freeOnly || it.tier == Tier.FREE_MODELS || it.tier == Tier.FREE_TIER }
-            .partition { it.id in vm.keyed }
-        listOf("Connected" to connected, "Add a provider" to others).forEach { (heading, list) ->
-            if (list.isNotEmpty()) Text("$heading (${list.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            list.forEach { p ->
-                key(p.id) { ProviderCard(vm, p, open == p.id) { open = if (open == p.id) "" else p.id } }
-            }
-        }
-        }
+        if (ttlError.isNotEmpty()) Text(ttlError, color = colors.error, style = MaterialTheme.typography.labelSmall)
     }
+    if (revoking) Confirm("Revoke all approvals?", "PalmForge will ask again before every action.", "Revoke",
+        { revoking = false }) { vm.revokeAllPermissions() }
 }
 
 @Composable
 private fun GitCredentialCard(vm: ChatModel) {
     var token by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(vm.settings.hasSecret("git:github")) }
+    Panel {
     Text("Git credentials", style = MaterialTheme.typography.titleMedium)
     Text("GitHub personal access token for clone, pull and push. It is encrypted in the vault and given to Git only through a helper, never in the URL or command line.",
         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
@@ -565,6 +619,7 @@ private fun GitCredentialCard(vm: ChatModel) {
         Button({ if (token.isNotBlank()) { vm.settings.setSecret("git:github", token.trim()); token = ""; saved = true; vm.notice = "GitHub token saved." } }) { Text("Save token") }
         if (saved) TextButton({ vm.settings.removeSecret("git:github"); saved = false; vm.notice = "GitHub token removed." }) { Text("Remove") }
     }
+    }
 }
 
 @Composable
@@ -573,11 +628,19 @@ private fun ProviderCard(vm: ChatModel, p: ProviderInfo, expanded: Boolean, togg
     var key by remember { mutableStateOf("") }
     var url by remember { mutableStateOf(vm.settings.customUrl) }
     val saved = p.id in vm.keyed
+    var removing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clip(CardShape).background(MaterialTheme.colorScheme.surfaceContainerLow)
         .border(outline(), CardShape).padding(horizontal = 14.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { toggle() }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(p.name, Modifier.weight(1f))
-            Text(if (saved) "${p.tier.label} · key saved" else p.tier.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth().clickable { toggle() }.padding(vertical = 14.dp), Arrangement.spacedBy(10.dp),
+            Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).background(if (saved) successColor() else MaterialTheme.colorScheme.outlineVariant, CircleShape))
+            Column(Modifier.weight(1f)) {
+                Text(p.name, style = MaterialTheme.typography.titleSmall)
+                Text(if (saved) "${p.tier.label} · key saved" else p.tier.label,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            Text(if (expanded) "Close" else if (saved) "Manage" else "Add key",
+                color = accentColor(), style = MaterialTheme.typography.labelMedium)
         }
         if (expanded) {
             Text(p.note, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
@@ -593,10 +656,12 @@ private fun ProviderCard(vm: ChatModel, p: ProviderInfo, expanded: Boolean, togg
                 shape = CardShape, visualTransformation = PasswordVisualTransformation())
             Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
                 Button({ vm.saveKey(p.id, url, key); key = "" }) { Text(if (saved) "Check again" else "Save and check") }
-                if (saved) TextButton({ vm.removeKey(p.id) }) { Text("Remove") }
+                if (saved) TextButton({ removing = true }) { Text("Remove") }
             }
         }
     }
+    if (removing) Confirm("Remove the ${p.name} key?", "You will need to paste it again to use this provider.", "Remove",
+        { removing = false }) { vm.removeKey(p.id) }
 }
 
 private val STARTERS = listOf(
@@ -620,10 +685,17 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
             Text("Chat with your projects, or let OpenCode Agent edit files and run commands.",
                 Modifier.widthIn(max = 280.dp), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                STARTERS.forEach { (label, prompt) -> Pill(label) { setDraft(prompt) } }
+            Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                STARTERS.forEach { (label, prompt) ->
+                    Column(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainerLow)
+                        .border(outline(), CardShape).clickable { setDraft(prompt) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        Text(prompt, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
+            Text("Type / to see all commands.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
         }
     } else LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp), reverseLayout = true) {
         if (vm.partial.isNotEmpty()) item(key = "partial") { Bubble(Message("assistant", vm.partial, if (vm.agentMode) "OpenCode" else vm.model)) }
@@ -670,10 +742,10 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
             })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconAction(R.drawable.ic_commands, "Commands", tint = colors.onSurfaceVariant) { setDraft("/") }
-            // Tap to switch between Agent and Chat.
-            Pill(if (vm.agentSelected) "Agent" else "Chat", vm.agentSelected,
-                if (vm.agentSelected) R.drawable.ic_terminal else R.drawable.ic_chat, enabled = !vm.busy) {
-                vm.selectAgent(!vm.agentSelected)
+            // Both modes stay visible, so it is clear which one a message goes to.
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill("Chat", !vm.agentSelected, R.drawable.ic_chat, enabled = !vm.busy) { vm.selectAgent(false) }
+                Pill("Agent", vm.agentSelected, R.drawable.ic_terminal, enabled = !vm.busy) { vm.selectAgent(true) }
             }
             Spacer(Modifier.weight(1f))
             FilledIconButton({ submit() }, enabled = vm.busy || draft.isNotBlank(), colors = IconButtonDefaults.filledIconButtonColors(
@@ -754,10 +826,14 @@ fun Bubble(m: Message) {
                 .background(colors.surfaceContainerHigh).padding(16.dp, 12.dp))
             else Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 val clipboard = LocalClipboardManager.current
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(2000); copied = false } }
                 Text(m.model, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                 Markdown(m.text)
-                IconAction(R.drawable.ic_copy, "Copy response", tint = colors.onSurfaceVariant) {
-                    clipboard.setText(AnnotatedString(m.text))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconAction(if (copied) R.drawable.ic_check else R.drawable.ic_copy, "Copy response",
+                        tint = colors.onSurfaceVariant) { clipboard.setText(AnnotatedString(m.text)); copied = true }
+                    if (copied) Text("Copied", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

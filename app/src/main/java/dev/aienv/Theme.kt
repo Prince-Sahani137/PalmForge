@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -14,10 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -143,4 +146,32 @@ fun Pill(text: String, selected: Boolean = false, icon: Int? = null, enabled: Bo
         icon?.let { Symbol(it, null, 16, if (selected) c.tertiary else c.onSurfaceVariant) }
         Text(text, color = content, style = MaterialTheme.typography.labelMedium)
     }
+}
+
+/** Equal-width tabs; one is always selected. */
+@Composable
+fun Segmented(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(CardShape).background(c.surfaceContainer).padding(4.dp), Arrangement.spacedBy(4.dp)) {
+        options.forEach { option ->
+            val on = option == selected
+            Box(Modifier.weight(1f).clip(ControlShape).background(if (on) c.surfaceContainerHighest else Color.Transparent)
+                .selectable(selected = on, role = Role.Tab) { onSelect(option) }.heightIn(min = 40.dp), Alignment.Center) {
+                Text(option, color = if (on) c.onSurface else c.onSurfaceVariant, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** Asks before something that cannot be undone. */
+@Composable
+fun Confirm(title: String, detail: String, action: String, dismiss: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(title) },
+        text = { Text(detail) },
+        confirmButton = { TextButton({ dismiss(); confirm() }) { Text(action, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(dismiss) { Text("Cancel") } },
+    )
 }
