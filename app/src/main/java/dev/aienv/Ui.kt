@@ -487,6 +487,18 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
             Text("Always allowed: ${vm.allowed.joinToString { it.substringAfter('\n').replace('\n', ' ') + " (in " + it.substringBefore('\n') + ")" }}")
             TextButton({ vm.resetAllowed() }) { Text("Ask me again") }
         }
+        Text("Approval TTL (minutes)", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var ttlMinutes by remember { mutableStateOf(vm.settings.editorApprovalTtlMinutes) }
+        OutlinedTextField(
+            value = ttlMinutes.toString(),
+            onValueChange = { ttlMinutes = it.trim().toLongOrNull()?.let { if (it in 1..60) it else vm.settings.editorApprovalTtlMinutes } ?: ttlMinutes },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Minutes") },
+            singleLine = true,
+            shape = CardShape
+        )
+        vm.notice = if (ttlMinutes in 1..60) "" else "Value must be 1‑60 minutes"
     }
 }
 

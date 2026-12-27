@@ -60,7 +60,7 @@ data class ApprovalDecision(val outcome: ApprovalOutcome, val entry: PendingAppr
  */
 class ApprovalQueue(
     private val clock: () -> Long = { System.currentTimeMillis() },
-    val ttlMs: Long = 120_000L,
+    var ttlMs: Long = 120_000L,
     private val idFactory: () -> String = { UUID.randomUUID().toString() },
     private val maxPending: Int = 32,
 ) {

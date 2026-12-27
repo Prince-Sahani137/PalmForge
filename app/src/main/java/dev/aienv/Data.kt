@@ -30,6 +30,14 @@ class Settings(context: Context) {
         get() = p.getString("opencode_model", "")!!
         set(v) = p.edit().putString("opencode_model", v).apply()
 
+    /** Approval TTL stored in minutes; converted to milliseconds when read. */
+    var editorApprovalTtlMinutes: Long
+        get() = p.getLong("editor_approval_ttl_min", 2L).let { if (it < 1L) 1L else it }
+        set(v) = p.edit().putLong("editor_approval_ttl_min", v).apply()
+    /** Approval TTL in milliseconds; derived from [editorApprovalTtlMinutes]. */
+    val editorApprovalTtl: Long
+        get() = editorApprovalTtlMinutes * 60_000L
+
     init {
         // Versions up to 0.6 kept a single URL and key.
         p.getString("key", null)?.let { old ->
