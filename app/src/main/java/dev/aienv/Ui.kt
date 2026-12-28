@@ -170,7 +170,7 @@ fun App(vm: ChatModel = viewModel()) {
                         Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         Text(UpdateState.text.ifEmpty { "PalmForge ${next.version} is available" }, Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        TextButton({ vm.installUpdate() }, enabled = !vm.updating) { Text("Update") }
+                        TextButton({ vm.openUpdate() }) { Text("View update") }
                     }
                 }
                 Agent.asks.firstOrNull { it.chat != vm.currentChat || page.isNotEmpty() }?.let { ask ->
@@ -622,8 +622,8 @@ private fun UpdatePanel(vm: ChatModel) {
         }
         if (UpdateState.text.isNotEmpty()) Text(UpdateState.text, style = MaterialTheme.typography.bodySmall)
         Row(Modifier, Arrangement.spacedBy(8.dp)) {
-            if (vm.update != null) Button({ vm.installUpdate() }, enabled = !vm.updating) { Text("Update") }
-            OutlinedButton({ vm.checkForUpdate(asked = true) }, enabled = !vm.updating) { Text("Check now") }
+            if (vm.update != null) Button({ vm.openUpdate() }) { Text("View update") }
+            OutlinedButton({ vm.checkForUpdate(asked = true) }) { Text("Check now") }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Check GitHub when the app opens", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
