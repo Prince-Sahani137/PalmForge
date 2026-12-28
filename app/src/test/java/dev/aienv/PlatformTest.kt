@@ -52,6 +52,13 @@ class PlatformTest {
         assertEquals(PermissionDecision.ASK, PermissionRules.evaluate(req("file.read", "x", RiskLevel.MEDIUM), emptyList(), now))
     }
 
+    @Test fun rememberedShellCommandsMatchOnlyExactly() {
+        val policies = listOf(PermissionPolicy(id = 1, app = AppId.CHAT, projectId = "p1",
+            category = "shell", target = "rm -rf build", risk = "HIGH", decision = "allow"))
+        assertEquals(PermissionDecision.ALLOW, PermissionRules.evaluate(req("shell", "rm -rf build", RiskLevel.HIGH), policies, now))
+        assertEquals(PermissionDecision.ASK, PermissionRules.evaluate(req("shell", "rm -rf build/ /sdcard", RiskLevel.HIGH), policies, now))
+    }
+
     @Test fun shellRiskClassifiesCommands() {
         assertEquals(RiskLevel.LOW, ShellRisk.classify("ls -la"))
         assertEquals(RiskLevel.LOW, ShellRisk.classify("git status && git diff --stat"))

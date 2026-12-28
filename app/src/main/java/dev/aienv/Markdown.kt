@@ -8,9 +8,45 @@ sealed interface Block {
     data class Code(val title: String, val code: String) : Block
     data class Table(val rows: List<List<String>>) : Block
     data class Tool(val name: String, val status: String, val detail: String) : Block
+    data class Thought(val title: String, val text: String) : Block
+    /** Steps in a row, shown under one summary line. */
+    data class Activity(val steps: List<Block>) : Block {
+        val running get() = steps.any { it.isRunning() }
+        val summary: String get() {
+            val commands = steps.count { it is Tool && it.name.removePrefix("↳ ") in setOf("shell", "bash") }
+            val thoughts = steps.count { it is Thought }
+            return listOf(commands to "command", thoughts to "thought", steps.size - commands - thoughts to "tool")
+                .filter { it.first > 0 }.joinToString(", ") { (n, word) -> "$n $word" + if (n == 1) "" else "s" }
+        }
+    }
 }
 
+fun Block.isRunning() = (this is Block.Tool && status == "running") || (this is Block.Thought && title == "Thinking")
+
+private fun group(blocks: List<Block>): List<Block> {
+    val out = mutableListOf<Block>()
+    val steps = mutableListOf<Block>()
+    fun flush() {
+        if (steps.size > 1) out.add(Block.Activity(steps.toList())) else out.addAll(steps)
+        steps.clear()
+    }
+    for (b in blocks) if (b is Block.Tool || b is Block.Thought) steps.add(b) else { flush(); out.add(b) }
+    flush()
+    return out
+}
+
+/** The last [count] lines of [lines], saying how many came before them. */
+fun tailLines(lines: List<String>, count: Int): String {
+    val before = lines.firstOrNull()?.let { EARLIER.matchEntire(it) }?.groupValues?.get(1)?.toInt()
+    val body = if (before == null) lines else lines.drop(1)
+    val hidden = (before ?: 0) + (body.size - count).coerceAtLeast(0)
+    val shown = body.takeLast(count)
+    return (if (hidden > 0) listOf("($hidden earlier lines)") + shown else shown).joinToString("\n")
+}
+
+private val EARLIER = Regex("^\\((\\d+) earlier lines\\)$")
 private val TOOL = Regex("^▸ (.+): (running|done|failed)$")
+private val THINK = Regex("^◆ (Thinking|Thought.*)$")
 private val ITEM = Regex("^\\s*([-*]|\\d+\\.)\\s+(.*)$")
 private val HEADING = Regex("^#{1,6}\\s+(.*)$")
 private val RULE = Regex("^\\|?[\\s:|-]*-[\\s:|-]*\\|?$")
@@ -40,6 +76,7 @@ fun parseMarkdown(text: String): List<Block> {
         val line = lines[i]
         val trimmed = line.trim()
         val tool = TOOL.find(trimmed)
+        val think = THINK.find(trimmed)
         val item = ITEM.find(line)
         val heading = HEADING.find(trimmed)
         when {
@@ -47,6 +84,10 @@ fun parseMarkdown(text: String): List<Block> {
                 flush(); i++
                 val detail = if (i < lines.size && lines[i].trim().startsWith("```")) fenced().second else ""
                 out.add(Block.Tool(tool.groupValues[1], tool.groupValues[2], detail))
+            }
+            think != null && i + 1 < lines.size && lines[i + 1].trim().startsWith("```") -> {
+                flush(); i++
+                out.add(Block.Thought(think.groupValues[1], fenced().second))
             }
             trimmed.startsWith("```") -> {
                 val last = para.lastOrNull()?.trim()
@@ -75,5 +116,5 @@ fun parseMarkdown(text: String): List<Block> {
         }
     }
     flush()
-    return out
+    return group(out)
 }

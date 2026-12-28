@@ -75,9 +75,9 @@ object PermissionRules {
         if (policy.risk.isNotEmpty() && policy.risk != "*" && policy.risk != req.risk.name) return false
         val t = policy.target
         val targetOk = t.isEmpty() || t == "*" || t == req.target ||
-            (t.endsWith("/") && req.target.startsWith(t)) ||
+            (req.category.startsWith("file.") && t.endsWith("/") && req.target.startsWith(t)) ||
             // Directory scope: "~/projects/foo" covers "~/projects/foo/a.txt".
-            (!t.contains('\n') && req.target.startsWith(t + "/"))
+            (req.category.startsWith("file.") && !t.contains('\n') && req.target.startsWith(t + "/"))
         return targetOk
     }
 

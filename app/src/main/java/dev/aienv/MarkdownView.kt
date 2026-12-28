@@ -55,6 +55,8 @@ fun Markdown(text: String) {
                 is Block.Code -> CodeBlock(block.title, block.code)
                 is Block.Table -> TableBlock(block.rows)
                 is Block.Tool -> ToolBlock(block)
+                is Block.Thought -> ThoughtBlock(block)
+                is Block.Activity -> ActivityBlock(block)
             }
         }
     }
@@ -101,9 +103,50 @@ private fun TableBlock(rows: List<List<String>>) {
 }
 
 @Composable
-private fun ToolBlock(tool: Block.Tool) {
-    var open by rememberSaveable(tool.name, tool.detail.take(100)) { mutableStateOf(false) }
+private fun ActivityBlock(activity: Block.Activity) {
+    var open by rememberSaveable { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp),
+            Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            if (activity.running) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+            Text((if (open) "− " else "+ ") + activity.summary, color = c.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        }
+        // Closed, only what is running now stays in view.
+        val shown = if (open) activity.steps else activity.steps.filter { it.isRunning() }
+        shown.forEach { step ->
+            if (step is Block.Tool) ToolBlock(step) else if (step is Block.Thought) ThoughtBlock(step)
+        }
+    }
+}
+
+@Composable
+private fun ThoughtBlock(thought: Block.Thought) {
+    var open by rememberSaveable(thought.title, thought.text.take(100)) { mutableStateOf(false) }
+    val c = MaterialTheme.colorScheme
+    val live = thought.title == "Thinking"
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp),
+            Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            if (live) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp)
+            else Text(if (open) "−" else "+", color = c.tertiary, fontFamily = FontFamily.Monospace)
+            Text(thought.title, color = c.tertiary, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        }
+        // While it is still thinking, the newest lines show without a tap.
+        val shown = if (open) thought.text else if (live) thought.text.lines().takeLast(3).joinToString("\n") else ""
+        if (shown.isNotEmpty()) Text(shown, color = c.onSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun ToolBlock(tool: Block.Tool) {
+    // Keyed by the first line only, so new output does not close an opened block.
+    val first = tool.detail.substringBefore('\n')
+    var open by rememberSaveable(tool.name, first) { mutableStateOf(false) }
+    val c = MaterialTheme.colorScheme
+    val command = first.startsWith("$ ")
+    val lines = tool.detail.lines()
     Panel {
         Row(Modifier.fillMaxWidth().clickable(enabled = tool.detail.isNotEmpty()) { open = !open },
             Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -112,11 +155,17 @@ private fun ToolBlock(tool: Block.Tool) {
                 "failed" -> Symbol(R.drawable.ic_shield, null, 16, c.error)
                 else -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
             }
-            val first = tool.detail.substringBefore('\n')
-            Text("${tool.name} ${tool.status}" + if (first.isEmpty()) "" else ": $first", Modifier.weight(1f),
+            Text("${tool.name} ${tool.status}" + if (command || first.isEmpty()) "" else ": $first", Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (tool.detail.isNotEmpty()) Symbol(R.drawable.ic_chevron, if (open) "Hide details" else "Show details", 18, c.onSurfaceVariant)
         }
-        if (open) Text(tool.detail, color = c.onSurfaceVariant, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
+        if (command) {
+            // A command is always visible, with the newest output under it.
+            Text(first, color = c.onSurface, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp,
+                maxLines = if (open) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+            val rest = lines.drop(1)
+            if (rest.isNotEmpty()) Text(tailLines(rest, if (open) Int.MAX_VALUE else 8), color = c.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
+        } else if (open) Text(tool.detail, color = c.onSurfaceVariant, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp)
     }
 }

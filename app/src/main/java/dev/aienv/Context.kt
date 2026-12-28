@@ -14,7 +14,7 @@ fun agentPrompt(history: List<Message>, seen: Int): String {
         .filter { seen == 0 || it.model != "OpenCode" }
         .takeLast(20)
     if (missed.isEmpty()) return request
-    val past = missed.joinToString("\n") { "${it.role}: ${it.text}" }
+    val past = missed.joinToString("\n") { "${it.role}: ${withoutThoughts(it.text)}" }
     return "Earlier conversation:\n$past\n\nRequest:\n$request"
 }
 
@@ -22,6 +22,8 @@ const val COMPACT = "Summary"
 
 /** What Chat sends: the latest summary, if any, then the messages after it. */
 fun chatContext(history: List<Message>, max: Int = 30): List<Message> {
+    // Thinking is for the screen only.
+    val history = history.map { if (it.model == "OpenCode") it.copy(text = withoutThoughts(it.text)) else it }
     val i = history.indexOfLast { it.model == COMPACT }
     if (i < 0) return history.takeLast(max)
     return listOf(Message("system", "Summary of the earlier conversation:\n${history[i].text}")) +

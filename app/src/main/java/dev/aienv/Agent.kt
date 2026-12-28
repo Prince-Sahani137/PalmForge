@@ -59,6 +59,9 @@ class AgentRun(val chat: String, val folder: String) {
     @Volatile var seen = 0
     var onText: (String) -> Unit = {}
     internal val live = Transcript()
+    /** Shell steps whose output is already being read. */
+    internal val following: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    internal fun publish() = synchronized(this) { onText(live.render()) }
 }
 
 class ServerExit : BroadcastReceiver() {
@@ -238,20 +241,52 @@ object Agent {
         val run = runs.values.firstOrNull { it.session == root } ?: return
         val helper = from != root
         // A subagent's words return to its parent as a result, so only its tool steps are shown.
-        if (helper && type.startsWith("session.text")) return
+        if (helper && (type.startsWith("session.text") || type.startsWith("session.reasoning"))) return
         val live = run.live
         val text = d.optString("assistantMessageID") + ":" + d.optInt("ordinal")
         val tool = from + ":" + d.optString("id")
         when (type) {
             "session.text.delta" -> live.delta(text, d.optString("delta"))
             "session.text.ended" -> live.text(text, d.optString("text"))
+            "session.reasoning.delta" -> live.reasoning(text, d.optString("delta"))
+            "session.reasoning.ended" -> live.thought(text, d.optString("text"))
+            "session.tool.progress" -> {
+                val shell = d.optJSONObject("metadata")?.optString("shellID").orEmpty()
+                if (shell.isNotEmpty()) follow(run, tool, shell)
+                return
+            }
             "session.tool.input.started" -> live.tool(tool, (if (helper) "↳ " else "") + d.optString("name"))
             "session.tool.called" -> live.input(tool, d.optJSONObject("input")?.summary().orEmpty())
             "session.tool.success" -> live.done(tool, d.optJSONArray("content").texts())
             "session.tool.failed" -> live.failed(tool, d.optJSONObject("error")?.optString("message").orEmpty())
             else -> return
         }
-        run.onText(live.render())
+        run.publish()
+    }
+
+    /** Copies a running command's output into the live view until the step ends. */
+    private fun follow(run: AgentRun, tool: String, shell: String) {
+        if (!run.following.add(tool)) return
+        kotlin.concurrent.thread(isDaemon = true) {
+            runCatching {
+                // Commands belong to a project folder, which may not be the server's own.
+                val where = if (run.folder == folder) "" else {
+                    val here = JSONObject(call("/api/location")).getString("directory")
+                    "&location%5Bdirectory%5D=" + java.net.URLEncoder.encode(siblingFolder(here, run.folder), "UTF-8")
+                }
+                var cursor = 0L
+                while (runs[run.chat] === run && !run.stopped && run.live.running(tool)) {
+                    val page = JSONObject(call("/api/shell/$shell/output?cursor=$cursor&limit=16384$where")).getJSONObject("data")
+                    val chunk = page.optString("output")
+                    cursor = page.optLong("cursor", cursor)
+                    if (chunk.isNotEmpty()) {
+                        run.live.stream(tool, chunk)
+                        run.publish()
+                    }
+                    if (cursor >= page.optLong("size")) Thread.sleep(500)
+                }
+            }
+        }
     }
 
     private fun changes(session: String, promptId: String): String = describeChanges(
@@ -340,6 +375,11 @@ object Agent {
             if (m.optString("type") == "assistant" && content != null) content.objects().forEachIndexed { i, part ->
                 when (part.optString("type")) {
                     "text" -> done.text(m.optString("id") + ":" + i, part.optString("text"))
+                    "reasoning" -> {
+                        val time = part.optJSONObject("time")
+                        val took = time?.optLong("completed")?.minus(time.optLong("created"))?.takeIf { it > 0 }
+                        done.thought(m.optString("id") + ":" + i, part.optString("text"), took)
+                    }
                     "tool" -> {
                         val tool = part.optString("id")
                         val state = part.optJSONObject("state")
