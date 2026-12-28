@@ -1,0 +1,46 @@
+name: Send notification
+
+# Run from the Actions tab (or the GitHub mobile app) to message every PalmForge user.
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        description: Title
+        required: true
+      message:
+        description: Message
+        required: true
+      link:
+        description: Link to open on tap (https, optional)
+        required: false
+
+permissions:
+  contents: write
+
+concurrency: send-notification
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+      - name: Add to announcements.json
+        env:
+          TITLE: ${{ inputs.title }}
+          MESSAGE: ${{ inputs.message }}
+          LINK: ${{ inputs.link }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          data = json.load(open("announcements.json"))
+          data["notifications"] = data["notifications"][-19:] + [{
+              "id": int(time.time()), "title": os.environ["TITLE"],
+              "body": os.environ["MESSAGE"], "url": os.environ["LINK"]}]
+          json.dump(data, open("announcements.json", "w"), indent=2, ensure_ascii=False)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Send notification"
+          git push

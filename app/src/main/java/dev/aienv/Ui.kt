@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.launch
@@ -51,7 +52,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Notify.channels(this)
+        NewsJob.schedule(this)
         setContent { PalmForgeTheme { Surface(Modifier.fillMaxSize()) { App() } } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Notify.visible = true
+        Notify.clearSeen(this)
+    }
+
+    override fun onStop() {
+        Notify.visible = false
+        super.onStop()
     }
 }
 
@@ -60,6 +74,17 @@ class MainActivity : ComponentActivity() {
 fun App(vm: ChatModel = viewModel()) {
     var page by remember { mutableStateOf(if (vm.keyed.isEmpty()) "Settings" else "") }
     var picking by remember { mutableStateOf(false) }
+    val appContext = LocalContext.current
+    val setupSettings = remember { Settings(appContext) }
+    var firstSetup by remember { mutableStateOf(!setupSettings.agentSetupSeen) }
+    if (firstSetup) AgentSetup(silentIfReady = true,
+        onClose = { setupSettings.agentSetupSeen = true; firstSetup = false }, onReady = { vm.connectAgent() })
+    // Ask for notifications once the setup screen is out of the way.
+    val notifications = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(firstSetup) {
+        if (!firstSetup && !Notify.allowed(appContext)) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     fun go(to: String) { page = to; scope.launch { drawer.close() } }
@@ -779,13 +804,18 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
     if (asks.isNotEmpty()) Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         asks.forEach { ask -> Approval(vm, ask) }
     }
+    val context = LocalContext.current
+    var setup by remember { mutableStateOf(false) }
+    if (setup) AgentSetup(silentIfReady = false, onClose = { setup = false }, onReady = { vm.connectAgent() })
     if (vm.agentSelected) Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val status = vm.agentStatus()
         Box(Modifier.size(8.dp).background(if (status == "Ready") colors.tertiary else colors.outline, CircleShape))
         val elsewhere = vm.runningCount - if (vm.busy) 1 else 0
         Text("OpenCode Agent · $status" + if (elsewhere > 0) " · $elsewhere in other chats" else "", Modifier.weight(1f).padding(start = 8.dp),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        TextButton({ vm.connectAgent() }, enabled = !vm.busy && !vm.agentRunning && !vm.starting) { Text(if (Agent.ready) "Restart" else "Start") }
+        TextButton({
+            if (Device.termuxInstalled(context) && Device.termuxPermission(context)) vm.connectAgent() else setup = true
+        }, enabled = !vm.busy && !vm.agentRunning && !vm.starting) { Text(if (Agent.ready) "Restart" else "Start") }
         if (Agent.ready && !vm.agentRunning) TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop") }
     }
     Suggestions(vm, draft, ::setDraft, run)

@@ -16,8 +16,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 
-private const val PERMISSION = "com.termux.permission.RUN_COMMAND"
-private const val ENABLE =
+internal const val TERMUX_PERMISSION = "com.termux.permission.RUN_COMMAND"
+internal const val TERMUX_ENABLE =
     "mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
 
 // Keeps an existing install. Otherwise installs inside Debian (proot-distro).
@@ -51,10 +51,11 @@ class InstallResult : BroadcastReceiver() {
             if (code == 0) "OpenCode is ready."
             else "Install failed (exit $code). ${r?.getString("errmsg").orEmpty()}\n" +
                 r?.getString("stdout").orEmpty().takeLast(600)
+        Notify.show(context, Notify.TASK, 2, if (code == 0) "OpenCode is ready" else "OpenCode install failed", "Open PalmForge to continue.")
     }
 }
 
-private fun install(context: Context) {
+internal fun installOpenCode(context: Context) {
     val result = PendingIntent.getBroadcast(
         context, System.currentTimeMillis().toInt(), Intent(context, InstallResult::class.java),
         PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE,
@@ -83,8 +84,8 @@ fun OpenCodeInstall() {
     }
     Column {
         Button({
-            if (context.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED) confirm = true
-            else permission.launch(PERMISSION)
+            if (context.checkSelfPermission(TERMUX_PERMISSION) == PackageManager.PERMISSION_GRANTED) confirm = true
+            else permission.launch(TERMUX_PERMISSION)
         }) { Text("Install OpenCode") }
         if (InstallState.text.isNotEmpty()) Text(InstallState.text)
     }
@@ -94,15 +95,15 @@ fun OpenCodeInstall() {
         text = {
             Column {
                 Text("Downloads proot-distro, Debian, Node.js and the @opencode/cli npm package. Run this in Termux once first:")
-                SelectionContainer { Text(ENABLE) }
+                SelectionContainer { Text(TERMUX_ENABLE) }
                 TextButton({
-                    clipboard.setText(AnnotatedString(ENABLE))
+                    clipboard.setText(AnnotatedString(TERMUX_ENABLE))
                     context.packageManager.getLaunchIntentForPackage("com.termux")?.let(context::startActivity)
                 }) { Text("Copy and open Termux") }
                 Text("It lets apps you have permitted run commands in Termux.")
             }
         },
-        confirmButton = { TextButton({ confirm = false; install(context) }) { Text("Install") } },
+        confirmButton = { TextButton({ confirm = false; installOpenCode(context) }) { Text("Install") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } },
     )
 }

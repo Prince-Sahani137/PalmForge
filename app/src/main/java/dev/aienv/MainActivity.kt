@@ -272,6 +272,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         approvalActions[entry.id] = action
+        Notify.show(getApplication(), Notify.APPROVAL, entry.id.hashCode(), "Permission needed", "PalmForge is waiting for your answer.")
         refreshPending()
         return entry
     }
@@ -520,8 +521,13 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         if (chat == currentChat) notice = text else if (text.isNotEmpty()) notice = "“${chatTitle(chat)}”: $text"
     }
 
+    private val notifiedAsks = mutableSetOf<String>()
+
+    override fun onCleared() = AgentService.stop(getApplication())
+
     /** One event stream and one approval check serve every OpenCode task. */
     private fun startPump() {
+        AgentService.start(getApplication())
         if (pump?.isActive == true) return
         pump = viewModelScope.launch {
             launch(Dispatchers.IO) { while (isActive) { runCatching { Agent.watch() }; delay(1_000) } }
@@ -529,6 +535,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 // Without the notice, a failed check looks like a task that hangs with no approval card.
                 withContext(Dispatchers.IO) { runCatching { Agent.poll() } }
                     .onFailure { notice = "Could not check for approvals: ${redact(it.message ?: "unknown error")}" }
+                Agent.asks.filter { notifiedAsks.add(it.id) }.forEach {
+                    Notify.show(getApplication(), Notify.APPROVAL, it.id.hashCode(), "Agent needs permission", "Open PalmForge to allow or deny it.")
+                }
                 delay(1_500)
             }
         }
@@ -537,6 +546,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private fun stopPumpIfIdle() {
         if (agentRunning) return
         pump?.cancel(); pump = null
+        AgentService.stop(getApplication())
         viewModelScope.launch(Dispatchers.IO) { Agent.unwatch() }
     }
 
@@ -566,6 +576,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     // Stopped while starting: the server may have come up after the stop command.
                     if (turn.stopped && started.isSuccess) runCatching { Agent.shutdown(getApplication()) }
                     if (started.isFailure || turn.stopped) {
+                        if (!turn.stopped) Notify.show(getApplication(), Notify.TASK, chat.hashCode(), "Agent could not start", "Open PalmForge to see why.")
                         tell(chat, if (turn.stopped) "Stopped." else "OpenCode did not start: ${redact(started.exceptionOrNull()?.message ?: "unknown error")} Check Setup, then send again.")
                         return@launch
                     }
@@ -593,6 +604,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 r.getOrNull()?.takeIf { it.isNotBlank() && !(turn.stopped && it.startsWith("No readable reply")) }
                     ?.let { store.addTo(chat, inProject, Message("assistant", it, "OpenCode")) }
                 val failure = redact(r.exceptionOrNull()?.message ?: "")
+                if (!turn.stopped) Notify.show(getApplication(), Notify.TASK, chat.hashCode(),
+                    if (failure.isEmpty()) "Agent finished" else "Agent stopped with an error", "Open PalmForge to see the result.")
                 tell(chat, when {
                     turn.stopped -> "Stopped."
                     failure.isEmpty() && chat != currentChat -> "Finished."

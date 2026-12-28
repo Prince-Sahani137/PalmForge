@@ -19,6 +19,9 @@ class Settings(context: Context) {
     var provider: String
         get() = p.getString("provider", "openrouter")!!
         set(v) = p.edit().putString("provider", v).apply()
+    var agentSetupSeen: Boolean
+        get() = p.getBoolean("agent_setup_seen", false)
+        set(v) = p.edit().putBoolean("agent_setup_seen", v).apply()
     var updateCheck: Boolean
         get() = p.getBoolean("update_check", true)
         set(v) = p.edit().putBoolean("update_check", v).apply()

@@ -26,6 +26,28 @@ class TermuxResult : BroadcastReceiver() {
 }
 
 object Termux {
+    /** Runs one short command. No answer usually means allow-external-apps is off. */
+    suspend fun shell(context: Context, command: String, timeoutMs: Long = 20_000): TermuxOut {
+        val id = ids.incrementAndGet()
+        val answer = CompletableDeferred<TermuxOut>()
+        waiting[id] = answer
+        return try {
+            val done = PendingIntent.getBroadcast(context, id, Intent(context, TermuxResult::class.java).putExtra("id", id),
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_MUTABLE)
+            val run = Intent("com.termux.RUN_COMMAND")
+                .setClassName("com.termux", "com.termux.app.RunCommandService")
+                .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-l", "-c", command))
+                .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", done)
+            val started = runCatching { context.startService(run) }.getOrNull()
+            if (started == null) TermuxOut(false, -1, "Could not start Termux.")
+            else withTimeoutOrNull(timeoutMs) { answer.await() } ?: TermuxOut(false, -1, "Termux did not answer.")
+        } finally {
+            waiting.remove(id)
+        }
+    }
+
     /**
      * Runs assets/project.sh in Termux and returns its exit status and output.
      * [input] is delivered on stdin (never in the command line) for Git tokens and ZIP imports.
