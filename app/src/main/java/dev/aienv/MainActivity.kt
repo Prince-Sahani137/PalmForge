@@ -103,7 +103,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf("")
     /** A newer release on GitHub, once a check has found one. */
     var update by mutableStateOf<UpdateInfo?>(null); private set
-    var updating by mutableStateOf(false); private set
     var updateCheck by mutableStateOf(settings.updateCheck); private set
     val version: String get() = Updater.installedVersion(getApplication())
 
@@ -111,7 +110,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     /** [asked] is true for the button, which also reports "up to date" and errors. */
     fun checkForUpdate(asked: Boolean) {
-        if (updating) return
         if (asked) UpdateState.text = "Checking…"
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { Updater.latest(getApplication()) } }
@@ -120,28 +118,9 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun installUpdate() {
-        val next = update ?: return
-        if (updating) return
-        // Installing closes the app, which would cut off running work.
-        if (runningCount > 0) { notice = "Wait for the running tasks to finish, or stop them, then update."; return }
-        val context = getApplication<Application>()
-        val screen = Updater.permissionScreen(context)
-        if (screen != null) {
-            notice = "Allow PalmForge to install apps, then come back and tap Update again."
-            runCatching { context.startActivity(screen) }
-                .onFailure { notice = "Allow it in Settings > Apps > Special access > Install unknown apps." }
-            return
-        }
-        updating = true; UpdateState.text = "Downloading…"
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { Updater.downloadAndInstall(context, next) { UpdateState.text = "Downloading… $it%" } }
-            }
-                .onSuccess { if (UpdateState.text.startsWith("Downloading")) UpdateState.text = "Confirm the install when Android asks." }
-                .onFailure { UpdateState.text = "Update failed: ${redact(it.message ?: "unknown error")}" }
-            updating = false
-        }
+    fun openUpdate() {
+        runCatching { getApplication<Application>().startActivity(Updater.releasePage()) }
+            .onFailure { notice = "Could not open a browser. Get the update from the project's GitHub releases page." }
     }
     /** Providers with a saved key, and the models each one listed. */
     var keyed by mutableStateOf(CATALOG.map { it.id }.filter { settings.hasKey(it) }.toSet()); private set
@@ -2114,18 +2093,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
             val ok = Device.launchApp(getApplication(), pkg)
             store.audit("", "device.app.launch", "$label ($pkg): " + if (ok) "opened" else "failed")
             notice = if (ok) "Opened $label." else "Could not open $label."
-        }
-    }
-
-    /** High-risk gate before handing an APK to Android's package installer. */
-    fun installDeviceApk(uri: android.net.Uri, name: String) {
-        requestPermission(PermissionRequest(app = AppId.DEVICE, category = "device.apk.install", tool = "install",
-            target = name, risk = RiskLevel.HIGH),
-            "Open Android's installer for $name? The system installer will ask you to confirm.") {
-            val r = runCatching { getApplication<Application>().startActivity(Device.installApkIntent(uri)) }
-            store.audit("", "device.apk.install", "$name: " + if (r.isSuccess) "installer opened" else "failed")
-            notice = if (r.isSuccess) "Android's installer is open. Confirm there to install."
-            else "Could not open the installer. Allow \"Install unknown apps\" for PalmForge first."
         }
     }
 

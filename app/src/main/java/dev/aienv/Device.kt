@@ -53,9 +53,6 @@ object Device {
         return !pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    fun canInstallPackages(context: Context): Boolean =
-        context.packageManager.canRequestPackageInstalls()
-
     fun accessibilityEnabled(context: Context): Boolean = runCatching {
         Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
     }.getOrDefault(false)
@@ -140,12 +137,4 @@ object Device {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: "package.apk"
-
-    /**
-     * Hands an APK to Android's package installer. The system installer always shows its own
-     * confirmation; PalmForge never installs silently.
-     */
-    fun installApkIntent(uri: Uri): Intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, "application/vnd.android.package-archive")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 }
