@@ -20,5 +20,6 @@
         <receiver android:name=".TermuxResult" android:exported="false"/>
         <receiver android:name=".InstallResult" android:exported="false"/>
         <receiver android:name=".ServerExit" android:exported="false"/>
+        <receiver android:name=".UpdateResult" android:exported="false"/>
     </application>
 </manifest>

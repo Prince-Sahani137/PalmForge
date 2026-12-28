@@ -120,14 +120,14 @@ fun App(vm: ChatModel = viewModel()) {
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(title ?: vm.project?.name ?: "PalmForge", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(listOfNotNull(vm.project?.name, vm.model.ifEmpty { "Choose a model" }).joinToString(" · "), Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant,
+                            Text(listOfNotNull(vm.project?.name, shownModel(vm).ifEmpty { "Choose a model" }).joinToString(" · "), Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Symbol(R.drawable.ic_chevron, null, 16, colors.onSurfaceVariant)
                         }
                     }
                 }
                 if (page.isEmpty()) {
-                    IconAction(R.drawable.ic_new_chat, "New chat", enabled = !vm.busy) { vm.openChat(null, vm.projectId) }
+                    IconAction(R.drawable.ic_new_chat, "New chat") { vm.openChat(null, vm.projectId) }
                     if (vm.messages.isNotEmpty()) ChatOptions(vm, title.orEmpty(), ::run)
                 } else Spacer(Modifier.width(48.dp))
             }
@@ -139,6 +139,24 @@ fun App(vm: ChatModel = viewModel()) {
                         .padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     TextButton({ vm.notice = "" }) { Text("Dismiss") }
+                }
+                if (page != "Settings") vm.update?.let { next ->
+                    Row(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer).padding(start = 12.dp),
+                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Text(UpdateState.text.ifEmpty { "PalmForge ${next.version} is available" }, Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton({ vm.installUpdate() }, enabled = !vm.updating) { Text("Update") }
+                    }
+                }
+                Agent.asks.firstOrNull { it.chat != vm.currentChat || page.isNotEmpty() }?.let { ask ->
+                    Row(Modifier.fillMaxWidth().clip(CardShape).background(colors.surfaceContainer)
+                        .clickable { vm.openChat(ask.chat); page = "" }.padding(12.dp),
+                        Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Symbol(R.drawable.ic_shield, null, 18, warningColor())
+                        Text("Approval needed in “${vm.chatTitle(ask.chat)}”", Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Open", color = colors.primary, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 when (page) {
                     "Settings" -> Setup(vm, connect)
@@ -274,7 +292,7 @@ private fun Drawer(vm: ChatModel, page: String, open: (String?) -> Unit, go: (St
     val shown = vm.chats.filter { it.archived == archived && it.title.contains(search.trim(), true) }
     Column(Modifier.fillMaxHeight()) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Button({ open(null) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !vm.busy, shape = CardShape) {
+            Button({ open(null) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = CardShape) {
                 Symbol(R.drawable.ic_new_chat, null, 18)
                 Spacer(Modifier.width(8.dp))
                 Text("New chat")
@@ -359,16 +377,21 @@ private fun ChatRow(vm: ChatModel, c: Conversation, selected: Boolean, open: () 
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clip(CardShape).background(if (selected) colors.surfaceContainerHigh else Color.Transparent),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(c.title, Modifier.weight(1f).clickable(enabled = !vm.busy, onClick = open).padding(12.dp),
+        Text(c.title, Modifier.weight(1f).clickable(onClick = open).padding(12.dp),
             color = if (selected) colors.onSurface else colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (vm.isRunning(c.id)) {
+            if (Agent.asks.any { it.chat == c.id }) Symbol(R.drawable.ic_shield, "Needs approval", 16, warningColor())
+            else CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.tertiary)
+        }
         Box {
             IconAction(R.drawable.ic_more, "Options for ${c.title}", tint = colors.onSurfaceVariant) { menu = true }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("Rename") }, { menu = false; renaming = true })
                 DropdownMenuItem({ Text(if (c.archived) "Unarchive" else "Archive") },
-                    { menu = false; vm.archiveChat(c.id, !c.archived) }, enabled = !vm.busy)
-                DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true }, enabled = !vm.busy)
+                    { menu = false; vm.archiveChat(c.id, !c.archived) }, enabled = !vm.isRunning(c.id))
+                if (vm.isRunning(c.id)) DropdownMenuItem({ Text("Stop") }, { menu = false; vm.stop(c.id) })
+                DropdownMenuItem({ Text("Delete") }, { menu = false; deleting = true }, enabled = !vm.isRunning(c.id))
             }
         }
     }
@@ -420,6 +443,9 @@ private fun Suggestions(vm: ChatModel, draft: String, edit: (String) -> Unit, ru
     }
 }
 
+/** The model the next message in this chat goes to. */
+private fun shownModel(vm: ChatModel) = if (vm.agentSelected) vm.openCodeModel.ifEmpty { vm.model } else vm.model
+
 private data class Choice(val provider: String, val id: String, val name: String, val detail: String, val free: Boolean)
 
 @Composable
@@ -442,6 +468,9 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
     // Selected provider first, then Custom, then catalogue order. Free models lead each group.
     val groups = shown.groupBy { it.provider }.entries.sortedBy { if (it.key == vm.providerId) 0 else if (it.key == CUSTOM) 1 else 2 }
     val colors = MaterialTheme.colorScheme
+    LaunchedEffect(Agent.ready) { vm.loadOwnModels() }
+    val own = vm.ownModels.filter { (filter == "All" || (filter == "Free only" && it.free)) &&
+        (it.ref.contains(query, true) || it.name.contains(query, true)) }
     Column(Modifier.fillMaxHeight(0.8f).padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Select model", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -452,16 +481,37 @@ private fun Picker(vm: ChatModel, initial: String, providers: () -> Unit, close:
         Row(Modifier, Arrangement.spacedBy(8.dp)) {
             listOf("All", "Free only", "Custom").forEach { f -> Pill(f, filter == f) { filter = f } }
         }
-        if (shown.isEmpty()) Text(if (filter == "Custom") "Add your server under Providers, then Custom." else if (vm.keyed.isEmpty()) "Add a provider key first." else "No models to show.", color = colors.onSurfaceVariant)
-        if (shown.isEmpty() && (filter == "Custom" || vm.keyed.isEmpty())) Button(providers) { Text("Set up a provider") }
+        if (shown.isEmpty() && own.isEmpty()) Text(if (filter == "Custom") "Add your server under Providers, then Custom." else if (vm.keyed.isEmpty()) "Add a provider key first." else "No models to show.", color = colors.onSurfaceVariant)
+        if (shown.isEmpty() && own.isEmpty() && (filter == "Custom" || vm.keyed.isEmpty())) Button(providers) { Text("Set up a provider") }
+        if (filter != "Custom" && !Agent.ready) OutlinedButton({ vm.connectAgent() }, Modifier.fillMaxWidth(),
+            enabled = !vm.busy && !vm.starting) { Text(if (vm.starting) "Starting OpenCode…" else "Start OpenCode to see its models") }
         LazyColumn {
+            if (filter != "Custom" && Agent.ready) item {
+                Text("OpenCode · Agent mode only", Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                Text(if (vm.ownModels.isEmpty()) "OpenCode listed none. In Termux, run opencode, type /connect and choose OpenCode, then restart the server here."
+                    else "Free models may keep your prompts and code, and some use them for training.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            items(own) { m ->
+                Row(Modifier.fillMaxWidth().clickable { vm.useOpenCodeModel(m.ref); close() }.padding(vertical = 12.dp),
+                    Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                        Text(m.name, style = MaterialTheme.typography.titleSmall)
+                        Text(if (m.free) "Free" else "Paid or unconfirmed", color = if (m.free) colors.primary else colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (vm.openCodeModel == m.ref) Symbol(R.drawable.ic_check, "Selected", tint = colors.primary)
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+            }
             groups.forEach { (provider, models) ->
             item {
                 Text("${providerFor(provider).name} · ${models.size}", Modifier.padding(top = 16.dp, bottom = 4.dp),
                     color = colors.primary, style = MaterialTheme.typography.labelLarge)
             }
             items(models.sortedByDescending { it.free }) { c ->
-                val selected = c.id == vm.model && c.provider == vm.providerId
+                val selected = c.id == vm.model && c.provider == vm.providerId && !(vm.agentSelected && vm.openCodeModel.isNotEmpty())
                 val cost = costStatus(c.provider, c.id)
                 Row(Modifier.fillMaxWidth().clickable { vm.choose(c.provider, c.id); close() }.padding(vertical = 12.dp),
                     Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -494,7 +544,7 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
                 Text("OpenCode runs in Termux. Install it once; restart it after changing providers.",
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 OpenCodeInstall()
-                OutlinedButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop OpenCode server") }
+                OutlinedButton({ vm.stopServer() }, enabled = !vm.busy && !vm.agentRunning) { Text("Stop OpenCode server") }
             }
             Panel {
                 Text("Runtime", style = MaterialTheme.typography.titleMedium)
@@ -529,6 +579,30 @@ fun ColumnScope.Setup(vm: ChatModel, initial: String) {
                     key(p.id) { ProviderCard(vm, p, open == p.id) { open = if (open == p.id) "" else p.id } }
                 }
             }
+        }
+        UpdatePanel(vm)
+    }
+}
+
+@Composable
+private fun UpdatePanel(vm: ChatModel) {
+    val colors = MaterialTheme.colorScheme
+    Panel {
+        Text("App updates", style = MaterialTheme.typography.titleMedium)
+        Text("Installed: ${vm.version}" + (vm.update?.let { " · ${it.version} available" } ?: ""),
+            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        vm.update?.notes?.takeIf { it.isNotEmpty() }?.let {
+            Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                maxLines = 8, overflow = TextOverflow.Ellipsis)
+        }
+        if (UpdateState.text.isNotEmpty()) Text(UpdateState.text, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier, Arrangement.spacedBy(8.dp)) {
+            if (vm.update != null) Button({ vm.installUpdate() }, enabled = !vm.updating) { Text("Update") }
+            OutlinedButton({ vm.checkForUpdate(asked = true) }, enabled = !vm.updating) { Text("Check now") }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Check GitHub when the app opens", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Switch(vm.updateCheck, { vm.setAutoUpdateCheck(it) })
         }
     }
 }
@@ -701,21 +775,23 @@ fun ColumnScope.Chat(vm: ChatModel, run: (String, String) -> Unit) {
         if (vm.partial.isNotEmpty()) item(key = "partial") { Bubble(Message("assistant", vm.partial, if (vm.agentMode) "OpenCode" else vm.model)) }
         itemsIndexed(vm.messages.asReversed(), key = { i, _ -> vm.messages.size - i }) { _, m -> Bubble(m) }
     }
-    if (Agent.asks.isNotEmpty()) Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-        Agent.asks.forEach { ask -> Approval(vm, ask) }
+    val asks = Agent.asks.filter { it.chat == vm.currentChat }
+    if (asks.isNotEmpty()) Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        asks.forEach { ask -> Approval(vm, ask) }
     }
     if (vm.agentSelected) Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val status = vm.agentStatus()
         Box(Modifier.size(8.dp).background(if (status == "Ready") colors.tertiary else colors.outline, CircleShape))
-        Text("OpenCode Agent · $status", Modifier.weight(1f).padding(start = 8.dp),
+        val elsewhere = vm.runningCount - if (vm.busy) 1 else 0
+        Text("OpenCode Agent · $status" + if (elsewhere > 0) " · $elsewhere in other chats" else "", Modifier.weight(1f).padding(start = 8.dp),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        TextButton({ vm.connectAgent() }, enabled = !vm.busy && !vm.starting) { Text(if (Agent.ready) "Restart" else "Start") }
-        if (Agent.ready) TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop") }
+        TextButton({ vm.connectAgent() }, enabled = !vm.busy && !vm.agentRunning && !vm.starting) { Text(if (Agent.ready) "Restart" else "Start") }
+        if (Agent.ready && !vm.agentRunning) TextButton({ vm.stopServer() }, enabled = !vm.busy) { Text("Stop") }
     }
     Suggestions(vm, draft, ::setDraft, run)
     selectContinueTarget(vm.chats, vm.projects, vm.projectId)?.let { target ->
         if (shouldShowContinue(target, vm.messages.isNotEmpty(), vm.busy || vm.partial.isNotEmpty(), draft)) {
-            ContinueRow(target, enabled = !vm.busy && !vm.starting && !vm.working) {
+            ContinueRow(target, enabled = !vm.starting && !vm.working) {
                 vm.openChat(target.conversation.id)
             }
         }

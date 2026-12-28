@@ -284,15 +284,15 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
             val resume = remember(project.id, project, vm.chats, vm.jobsList, vm.result, vm.working, vm.notice) {
                 vm.projectResume(project)
             }
-            ProjectResumeCard(project, resume, enabled = !vm.busy) {
+            ProjectResumeCard(project, resume, enabled = true) {
                 when (val action = projectResumeAction(resume, project.id)) {
-                    is ResumeAction.OpenConversation -> if (!vm.busy) { vm.openChat(action.conversationId); toChat() }
-                    is ResumeAction.NewChat -> if (!vm.busy) { vm.openChat(null, action.projectId); toChat() }
+                    is ResumeAction.OpenConversation -> { vm.openChat(action.conversationId); toChat() }
+                    is ResumeAction.NewChat -> { vm.openChat(null, action.projectId); toChat() }
                 }
             }
-            TimeMachineCard(vm, project, vm.workspaceOf(project), enabled = !vm.busy && !vm.working, allowed = { allowed() })
+            TimeMachineCard(vm, project, vm.workspaceOf(project), enabled = !vm.busy && !vm.projectRunning(project.id) && !vm.working, allowed = { allowed() })
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ vm.openChat(null, project.id); toChat() }, enabled = !vm.busy,
+                OutlinedButton({ vm.openChat(null, project.id); toChat() },
                     shape = control, border = outline()) { Text("New chat in project") }
                 val chats = vm.chats.filter { it.project == project.id && !it.archived }
                 if (chats.isNotEmpty()) {
@@ -303,7 +303,7 @@ fun ColumnScope.Projects(vm: ChatModel, toChat: () -> Unit) {
                         chats.forEachIndexed { index, c ->
                             if (index > 0) HorizontalDivider(color = colors.outlineVariant)
                             Row(
-                                Modifier.fillMaxWidth().clickable(enabled = !vm.busy) { vm.openChat(c.id); toChat() }
+                                Modifier.fillMaxWidth().clickable { vm.openChat(c.id); toChat() }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),

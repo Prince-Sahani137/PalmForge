@@ -8,10 +8,18 @@ plugins {
 val releaseKeystore: String? = System.getenv("PALMFORGE_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
 val hasReleaseSigning = releaseKeystore != null
 
+// A release build takes its version from the pushed tag, so v0.23 or v0.23.1 needs no file edit.
+val tagVersion: String? = System.getenv("GITHUB_REF")?.takeIf { it.startsWith("refs/tags/v") }?.removePrefix("refs/tags/v")
+val tagCode: Int? = tagVersion?.let { tag ->
+    val n = tag.split('.').map { it.toIntOrNull() ?: throw GradleException("Tag v$tag must look like v1.2 or v1.2.3") }
+    require(n.size in 2..3 && n.all { it in 0..99 }) { "Tag v$tag must look like v1.2 or v1.2.3" }
+    n[0] * 10_000 + n[1] * 100 + n.getOrElse(2) { 0 }
+}
+
 android {
     namespace = "dev.aienv"
     compileSdk = 35
-    defaultConfig { applicationId = "dev.aienv"; minSdk = 26; targetSdk = 35; versionCode = 23; versionName = "0.22" }
+    defaultConfig { applicationId = "dev.aienv"; minSdk = 26; targetSdk = 35; versionCode = tagCode ?: 23; versionName = tagVersion ?: "0.22" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
