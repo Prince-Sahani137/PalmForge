@@ -2117,18 +2117,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** High-risk gate before handing an APK to Android's package installer. */
-    fun installDeviceApk(uri: android.net.Uri, name: String) {
-        requestPermission(PermissionRequest(app = AppId.DEVICE, category = "device.apk.install", tool = "install",
-            target = name, risk = RiskLevel.HIGH),
-            "Open Android's installer for $name? The system installer will ask you to confirm.") {
-            val r = runCatching { getApplication<Application>().startActivity(Device.installApkIntent(uri)) }
-            store.audit("", "device.apk.install", "$name: " + if (r.isSuccess) "installer opened" else "failed")
-            notice = if (r.isSuccess) "Android's installer is open. Confirm there to install."
-            else "Could not open the installer. Allow \"Install unknown apps\" for PalmForge first."
-        }
-    }
-
     // ---- Mobile code editor: tabs, safe saving, conflicts, rename/delete, session recents ----
 
     fun editorTabsFor(projectId: String): List<EditorTab> = editorTabs.filter { it.projectId == projectId }

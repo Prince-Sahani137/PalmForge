@@ -47,7 +47,7 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 | **Remember things** | Save notes like "I prefer short answers" or "project X uses Kotlin". PalmForge recalls them in later chats. | No |
 | **Chat from Telegram** | Send messages to your own Telegram bot and get replies with the same model, memory and tools. Use `/models` and `/keys` with buttons. | No |
 | **Check your phone** | See live battery, memory, storage, CPU and temperature graphs on the **Phone** screen. | No |
-| **Use phone tools safely** | Device mode shows what your phone can do, can open apps or an APK installer, and asks permission before anything sensitive. | No |
+| **Use phone tools safely** | Device mode shows what your phone can do, can open apps, and asks permission before anything sensitive. | No |
 | **Get notified** | Alerts for approval requests, finished or failed tasks, new releases and announcements — including while you are in another app. | No |
 | **Stay updated** | Built-in updater checks GitHub releases, downloads the signed APK with SHA-256 verification and opens Android's installer. | No |
 | **Let AI help with code** | OpenCode Agent can read files, edit code and run commands inside a project folder, with your approval for each action. | **Yes** |
@@ -294,7 +294,6 @@ Device mode shows what your phone can do and offers safe, permission-gated actio
 
 - **Diagnostics:** device model, Android version, memory, storage, battery, network, CPU, Termux status, battery optimisation, ADB and root detection.
 - **Open an installed app** after you approve it.
-- **Open Android's APK installer** for a downloaded APK after you approve it; Android still asks you to confirm.
 - **Browse a folder** through Android's file picker.
 - **Grant Termux permission** and **open Termux**.
 - **Open system settings** such as battery optimisation.
@@ -418,7 +417,7 @@ flowchart LR
     style D fill:#E5484D,color:#F2F0EB
 ```
 
-- **Permission gate:** file writes, shell commands, MCP tool calls, app launches, APK installs, project operations and gateway actions all use the same approval system.
+- **Permission gate:** file writes, shell commands, MCP tool calls, app launches, project operations and gateway actions all use the same approval system.
 - **Shell risk checks:** shell commands are analysed for risk as part of the permission system.
 - **Revocable approvals:** saved "Always allow" rules and policies are listed in **Settings → Security** and can be revoked one at a time or all at once. "Always allow" covers only the exact request shown, never a category.
 - **Approval timeout:** requests wait for **1–1440 minutes** (default 2 minutes, changeable in **Settings → Security**). Expired requests are denied automatically.

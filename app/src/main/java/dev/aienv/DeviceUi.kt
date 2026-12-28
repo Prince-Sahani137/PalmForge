@@ -170,7 +170,6 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
     LaunchedEffect(tick) { diag = Device.diagnostics(context) }
     var showApps by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf<Uri?>(null) }
-    var pendingApk by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     val termuxPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++; vm.invalidateExecutionCache() }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -179,9 +178,6 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
             }
             folder = uri; tick++
         }
-    }
-    val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) pendingApk = uri to Device.apkName(context, uri)
     }
     val termuxOk = Device.termuxInstalled(context) && Device.termuxPermission(context)
     val caps = listOf(
@@ -194,9 +190,6 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
             "Browse and edit files in any folder Android's picker lets you choose. Access is limited to the folder you picked."),
         Capability("apps", "Open an app", "Ready",
             "List apps with a launcher icon and open one. Every launch is asked through the permission engine and can be remembered for that app only."),
-        Capability("apk", "Install APK",
-            if (Device.canInstallPackages(context)) "Ready" else "Needs permission",
-            "Pick an APK and hand it to Android's package installer. The system installer asks for final confirmation; nothing is installed silently."),
         Capability("battery", "Background reliability",
             if (!Device.batteryOptimized(context)) "Ready" else "Needs setup",
             "Android may stop long jobs or the messaging gateway when PalmForge is not exempt from battery optimization. Choose PalmForge as unrestricted in system settings."),
@@ -255,13 +248,6 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
                             if (folder != null) OutlinedButton({ folder = null }) { Text("Close browser") }
                         }
                         "apps" -> OutlinedButton({ showApps = true }) { Text("Choose app") }
-                        "apk" -> {
-                            if (!Device.canInstallPackages(context))
-                                OutlinedButton({
-                                    openSystem(context, Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                                }) { Text("Allow installs") }
-                            OutlinedButton({ pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }) { Text("Pick APK") }
-                        }
                         "battery" -> OutlinedButton({ openSystem(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) { Text("Open battery settings") }
                         "a11y" -> OutlinedButton({ openSystem(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Open accessibility settings") }
                         "adb" -> OutlinedButton({ openSystem(context, Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) { Text("Open developer options") }
@@ -273,28 +259,4 @@ fun ColumnScope.DeviceScreen(vm: ChatModel) {
     }
 
     if (showApps) AppPicker(vm) { showApps = false }
-    pendingApk?.let { (uri, name) ->
-        val size = remember(uri) { Device.apkSize(context, uri) }
-        AlertDialog(
-            onDismissRequest = { pendingApk = null },
-            title = { Text("Install this APK?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(DeviceFormat.apkSummary(name, size), style = MaterialTheme.typography.bodyMedium)
-                    Text("Android's package installer will open and ask you to confirm. PalmForge does not install silently and cannot verify the APK's safety.",
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    if (!Device.canInstallPackages(context)) Text("PalmForge is not allowed to install unknown apps yet. Tap Allow installs first, then try again.",
-                        color = colors.error, style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { Button({
-                val item = pendingApk; pendingApk = null
-                if (item != null) {
-                    if (!Device.canInstallPackages(context)) openSystem(context, Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                    else vm.installDeviceApk(item.first, item.second)
-                }
-            }) { Text("Open installer") } },
-            dismissButton = { TextButton({ pendingApk = null }) { Text("Cancel") } },
-        )
-    }
 }
