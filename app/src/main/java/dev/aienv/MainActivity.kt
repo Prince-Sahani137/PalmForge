@@ -229,6 +229,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private fun refreshPending() {
         for (e in approvals.expireDue()) failApproval(e.id)
         pendingApprovals = approvals.list()
+        Notify.setWaiting(getApplication(), Agent.asks.isNotEmpty() || pendingApprovals.isNotEmpty())
     }
 
     private fun dropApprovalAction(id: String): ApprovalAction? = approvalActions.remove(id)
@@ -269,6 +270,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         val expired = approvals.expireDue()
         expired.forEach { failApproval(it.id) }
         pendingApprovals = approvals.list()
+        Notify.setWaiting(getApplication(), Agent.asks.isNotEmpty() || pendingApprovals.isNotEmpty())
     }
 
     /** Shared gate: allowed operations run, denied ones stop, everything else is queued independently. */
@@ -502,6 +504,33 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
 
     private val notifiedAsks = mutableSetOf<String>()
 
+    /** Re-posts alerts for anything still waiting whenever the app goes to the background. */
+    private fun updatePendingAlerts() {
+        val app = getApplication<Application>()
+        Notify.setWaiting(app, Agent.asks.isNotEmpty() || pendingApprovals.isNotEmpty())
+        if (Notify.visible) {
+            notifiedAsks.clear()
+            return
+        }
+        Agent.asks.forEach { ask ->
+            if (notifiedAsks.add("ask:${ask.id}"))
+                Notify.show(app, Notify.APPROVAL, ask.id.hashCode(), "Agent needs permission", "Open PalmForge to allow or deny it.")
+        }
+        pendingApprovals.forEach { p ->
+            if (notifiedAsks.add("local:${p.id}"))
+                Notify.show(app, Notify.APPROVAL, p.id.hashCode(), "Permission needed", "PalmForge is waiting for your answer.")
+        }
+        val live = Agent.asks.map { "ask:${it.id}" }.toSet() + pendingApprovals.map { "local:${it.id}" }.toSet()
+        notifiedAsks.retainAll(live)
+    }
+
+    fun onAppForeground() {
+        notifiedAsks.clear()
+        Notify.setWaiting(getApplication(), Agent.asks.isNotEmpty() || pendingApprovals.isNotEmpty())
+    }
+
+    fun onAppBackground() = updatePendingAlerts()
+
     override fun onCleared() = AgentService.stop(getApplication())
 
     /** One event stream and one approval check serve every OpenCode task. */
@@ -514,9 +543,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 // Without the notice, a failed check looks like a task that hangs with no approval card.
                 withContext(Dispatchers.IO) { runCatching { Agent.poll() } }
                     .onFailure { notice = "Could not check for approvals: ${redact(it.message ?: "unknown error")}" }
-                Agent.asks.filter { notifiedAsks.add(it.id) }.forEach {
-                    Notify.show(getApplication(), Notify.APPROVAL, it.id.hashCode(), "Agent needs permission", "Open PalmForge to allow or deny it.")
-                }
+                refreshPending()
+                updatePendingAlerts()
                 delay(1_500)
             }
         }

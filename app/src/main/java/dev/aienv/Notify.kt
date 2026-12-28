@@ -29,6 +29,8 @@ object Notify {
 
     /** True while the app is on screen. */
     @Volatile var visible = false
+    @Volatile private var serviceRunning = false
+    @Volatile private var waiting = false
 
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
 
@@ -76,7 +78,24 @@ object Notify {
 
     fun running(context: Context): Notification {
         channels(context)
-        return build(context, RUNNING, "Agent is working", "PalmForge will tell you when it needs you.")
+        return if (waiting) build(context, RUNNING, "Permission needed", "Open PalmForge to allow or deny.")
+        else build(context, RUNNING, "Agent is working", "PalmForge will tell you when it needs you.")
+    }
+
+    /** Keeps the foreground notice accurate when an approval is waiting. */
+    fun setWaiting(context: Context, value: Boolean) {
+        if (waiting == value) return
+        waiting = value
+        if (serviceRunning) runCatching { manager(context).notify(1, running(context)) }
+    }
+
+    fun serviceStarted() {
+        serviceRunning = true
+    }
+
+    fun serviceStopped() {
+        serviceRunning = false
+        waiting = false
     }
 }
 
@@ -88,8 +107,14 @@ class AgentService : Service() {
         runCatching {
             if (Build.VERSION.SDK_INT >= 29) startForeground(1, Notify.running(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(1, Notify.running(this))
+            Notify.serviceStarted()
         }.onFailure { stopSelf() }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        Notify.serviceStopped()
+        super.onDestroy()
     }
 
     // Swiping the app away ends its tasks' watchers, so the notice must go too.
@@ -112,12 +137,11 @@ class AgentService : Service() {
 private const val NEWS_URL = "https://raw.githubusercontent.com/$UPDATE_REPO/main/announcements.json"
 private const val NEWS_JOB = 41
 
-/** Every few hours, looks for messages from the developer and for a new release. */
+/** Every few hours, and whenever the app opens, looks for developer messages and a new release. */
 class NewsJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         kotlin.concurrent.thread {
-            runCatching { announcements() }
-            runCatching { update() }
+            check(applicationContext)
             jobFinished(params, false)
         }
         return true
@@ -125,29 +149,41 @@ class NewsJob : JobService() {
 
     override fun onStopJob(params: JobParameters) = false
 
-    private fun announcements() {
-        val prefs = getSharedPreferences("news", Context.MODE_PRIVATE)
-        val c = URL(NEWS_URL).openConnection() as HttpURLConnection
-        c.connectTimeout = 10_000
-        c.readTimeout = 10_000
-        if (c.responseCode != 200 || !Notify.allowed(this)) return
-        val text = c.inputStream.bufferedReader().use { it.readText() }
-        parseAnnouncements(text, prefs.getLong("last", 0)).forEach {
-            Notify.show(this, Notify.NEWS, it.id.toInt(), it.title, it.body, it.url)
-            prefs.edit().putLong("last", it.id).apply()
-        }
-    }
-
-    private fun update() {
-        if (!Settings(this).updateCheck || !Notify.allowed(this)) return
-        val found = Updater.latest(this) ?: return
-        val prefs = getSharedPreferences("news", Context.MODE_PRIVATE)
-        if (prefs.getString("version", "") == found.version) return
-        Notify.show(this, Notify.NEWS, -1, "PalmForge ${found.version} is available", "Open the app to update.")
-        prefs.edit().putString("version", found.version).apply()
-    }
-
     companion object {
+        @Synchronized
+        fun check(context: Context) {
+            val app = context.applicationContext
+            runCatching { announcements(app) }
+            runCatching { update(app) }
+        }
+
+        fun checkAsync(context: Context) {
+            val app = context.applicationContext
+            kotlin.concurrent.thread { check(app) }
+        }
+
+        private fun announcements(context: Context) {
+            val prefs = context.getSharedPreferences("news", Context.MODE_PRIVATE)
+            val c = URL(NEWS_URL).openConnection() as HttpURLConnection
+            c.connectTimeout = 10_000
+            c.readTimeout = 10_000
+            if (c.responseCode != 200 || !Notify.allowed(context)) return
+            val text = c.inputStream.bufferedReader().use { it.readText() }
+            parseAnnouncements(text, prefs.getLong("last", 0)).forEach {
+                Notify.show(context, Notify.NEWS, it.id.toInt(), it.title, it.body, it.url)
+                prefs.edit().putLong("last", it.id).apply()
+            }
+        }
+
+        private fun update(context: Context) {
+            if (!Settings(context).updateCheck || !Notify.allowed(context)) return
+            val found = Updater.latest(context) ?: return
+            val prefs = context.getSharedPreferences("news", Context.MODE_PRIVATE)
+            if (prefs.getString("version", "") == found.version) return
+            Notify.show(context, Notify.NEWS, -1, "PalmForge ${found.version} is available", "Open the app to update.")
+            prefs.edit().putString("version", found.version).apply()
+        }
+
         fun schedule(context: Context) {
             val jobs = context.getSystemService(JobScheduler::class.java)
             if (jobs.getPendingJob(NEWS_JOB) != null) return

@@ -3,6 +3,7 @@ package dev.aienv
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -49,22 +50,27 @@ import androidx.compose.ui.text.style.TextAlign
 import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
+    private val model: ChatModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Notify.channels(this)
         NewsJob.schedule(this)
-        setContent { PalmForgeTheme { Surface(Modifier.fillMaxSize()) { App() } } }
+        NewsJob.checkAsync(this)
+        setContent { PalmForgeTheme { Surface(Modifier.fillMaxSize()) { App(model) } } }
     }
 
     override fun onStart() {
         super.onStart()
         Notify.visible = true
         Notify.clearSeen(this)
+        model.onAppForeground()
     }
 
     override fun onStop() {
         Notify.visible = false
+        model.onAppBackground()
         super.onStop()
     }
 }

@@ -569,7 +569,7 @@ For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_
 
 ### Sending an announcement
 
-[`.github/workflows/send-notification.yml`](.github/workflows/send-notification.yml) is a manual workflow (**Actions → Send notification → Run workflow**). Enter a title, message and optional HTTPS link; it appends the announcement to [`announcements.json`](announcements.json) on `main`. Installed apps check that file every few hours and show new announcements as notifications (a fresh install shows only the latest one).
+[`.github/workflows/send-notification.yml`](.github/workflows/send-notification.yml) is a manual workflow (**Actions → Send notification → Run workflow**). Enter a title, message and optional HTTPS link; it appends the announcement to [`announcements.json`](announcements.json) on `main`. Installed apps check that file every few hours and when the app opens, and show new announcements as notifications (a fresh install shows only the latest one).
 
 ### Tech stack
 
