@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/Prince-Sahani137/PalmForge/releases/latest"><img alt="Download latest APK" src="https://img.shields.io/badge/Download-latest%20APK-FF8A3D?logo=android&logoColor=white"></a>
   <a href="#requirements"><img alt="Android 8.0 or newer" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white"></a>
-  <img alt="Version 0.21" src="https://img.shields.io/badge/version-0.22-FF8A3D">
+  <img alt="Version 0.25" src="https://img.shields.io/badge/version-0.25-FF8A3D">
   <img alt="No account needed" src="https://img.shields.io/badge/account-not%20needed-6C7A89">
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-brightgreen">
   <a href="LICENSE"><img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
@@ -24,19 +24,18 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 > **New here?** Start with [Install PalmForge in 5 minutes](#install-palmforge-in-5-minutes). You do **not** need a computer, and the basic chat features do **not** need Termux.
 
 <p align="center">
-  <img src="docs/assets/screenshots/homepage.jpg" alt="PalmForge home screen" width="19%">
-  <img src="docs/assets/screenshots/selectmodels.jpg" alt="Model picker with Free only filter" width="19%">
-  <img src="docs/assets/screenshots/providers.jpg" alt="Provider list with free and paid labels" width="19%">
-  <img src="docs/assets/screenshots/allowedit.jpg" alt="Agent asks before editing a file" width="19%">
-  <img src="docs/assets/screenshots/donehi.jpg" alt="Agent created a file after approval" width="19%">
+  <img src="docs/assets/screenshots/home.jpg" alt="PalmForge home screen with Chat and Agent modes" width="19%">
+  <img src="docs/assets/screenshots/model.jpg" alt="Grouped model picker with All, Free only and Custom filters" width="19%">
+  <img src="docs/assets/screenshots/provider.jpg" alt="Provider list with free and paid labels in Settings" width="19%">
+  <img src="docs/assets/screenshots/permission.jpg" alt="Agent asks before editing a file" width="19%">
+  <img src="docs/assets/screenshots/slider.jpg" alt="Navigation drawer with Projects, Memory, Integrations, Messaging, Device and Phone" width="19%">
   <br>
-  <img src="docs/assets/screenshots/projects.jpg" alt="Projects screen" width="19%">
+  <img src="docs/assets/screenshots/settings.jpg" alt="Security settings with Emergency stop, approvals and approval timeout" width="19%">
   <img src="docs/assets/screenshots/integration.jpg" alt="Curated MCP servers" width="19%">
   <img src="docs/assets/screenshots/memory.jpg" alt="Persistent memory screen" width="19%">
-  <img src="docs/assets/screenshots/messaging.jpg" alt="Telegram messaging gateway" width="19%">
-  <img src="docs/assets/screenshots/stats.jpg" alt="Phone stats dashboard" width="19%">
+  <img src="docs/assets/screenshots/message.jpg" alt="Telegram messaging gateway" width="19%">
 </p>
-<p align="center"><sub>Home · Free models · Providers · Approval prompt · File written<br>Projects · MCP servers · Memory · Telegram gateway · Phone stats</sub></p>
+<p align="center"><sub>Home · Model picker · Providers · Approval prompt · Navigation drawer<br>Security settings · MCP servers · Memory · Messaging gateway</sub></p>
 
 ---
 
@@ -44,17 +43,22 @@ There is **no PalmForge account to create** and **no PalmForge server in the mid
 
 | What you want to do | How PalmForge helps | Needs Termux? |
 |---|---|---|
-| **Ask an AI anything** | Chat with models from 15 AI providers, including free models. Replies stream in as they are written. | No |
+| **Ask an AI anything** | Chat with models from 15 AI providers (plus your own Custom OpenAI-compatible endpoint), including free models. Replies stream in as they are written. | No |
 | **Remember things** | Save notes like "I prefer short answers" or "project X uses Kotlin". PalmForge recalls them in later chats. | No |
 | **Chat from Telegram** | Send messages to your own Telegram bot and get replies with the same model, memory and tools. Use `/models` and `/keys` with buttons. | No |
 | **Check your phone** | See live battery, memory, storage, CPU and temperature graphs on the **Phone** screen. | No |
 | **Use phone tools safely** | Device mode shows what your phone can do, can open apps or an APK installer, and asks permission before anything sensitive. | No |
+| **Get notified** | Alerts for approval requests, finished or failed tasks, new releases and announcements — including while you are in another app. | No |
+| **Stay updated** | Built-in updater checks GitHub releases, downloads the signed APK with SHA-256 verification and opens Android's installer. | No |
 | **Let AI help with code** | OpenCode Agent can read files, edit code and run commands inside a project folder, with your approval for each action. | **Yes** |
+| **Watch the agent live** | See the agent's thoughts, streaming shell command output and grouped tool steps while it works. | **Yes** |
+| **Run tasks in parallel** | Run up to 3 OpenCode tasks across chats at once, with a warning when tasks share a folder. | **Yes** |
 | **Manage projects** | Create projects, link a folder, edit files, run build/test presets and use Git. | **Yes** |
 | **Edit code on your phone** | Built-in editor with tabs, syntax highlighting, undo/redo and find and replace. | **Yes** |
 | **Work with GitHub** | Clone, commit, pull and push from the Projects screen. The optional GitHub MCP server adds issues and pull requests. | **Yes** (Git) |
 | **Roll back changes** | Take a project snapshot, compare snapshots and restore one. | **Yes** |
-| **Connect extra tools** | The MCP Marketplace adds remote tool servers so the AI can use more services. | Optional |
+| **Connect extra tools** | The MCP Marketplace adds curated or registry remote tool servers, or your own HTTPS endpoint, so the AI can use more services. | Optional |
+| **Control approvals** | Allow once or always for an exact action, deny, revoke saved approvals, set an approval timeout (1–1440 minutes) and use one-tap Emergency stop. | No |
 | **Chat from WhatsApp** | Send replies with WhatsApp Cloud API; receiving messages needs a small relay (advanced). | No |
 
 ---
@@ -123,12 +127,12 @@ Open this link on your phone:
 
 **➡️ [Download the latest PalmForge APK](https://github.com/Prince-Sahani137/PalmForge/releases/latest)**
 
-On the release page, tap the file named **`PalmForge-v0.22.apk`** (or the newest version listed). The file is about 7 MB.
+On the release page, tap the file named **`PalmForge-v0.25.apk`** (or the newest version listed). The file is about 2 MB.
 
 ### Step 2 — Install it on your phone
 
 1. Open your phone's **Downloads** (or the notification that says the download finished).
-2. Tap **PalmForge-v0.22.apk**.
+2. Tap **PalmForge-v0.25.apk**.
 3. Android may say *"For your security, your phone is not allowed to install unknown apps from this source."* Tap **Settings**, turn on **Allow from this source**, then go back.
 4. Tap **Install**.
 5. If Play Protect shows a warning, tap **More details → Install anyway**. PalmForge is signed by the project's release key and built automatically by GitHub Actions from this repository.
@@ -137,9 +141,10 @@ On the release page, tap the file named **`PalmForge-v0.22.apk`** (or the newest
 ### Step 3: Add an API key
 
 1. In PalmForge, open the menu (☰) and go to **Settings**.
-2. Under **Model providers**, pick a provider and paste your key.
+2. On the **Providers** tab, pick a provider and paste your key. You can search the provider list and use **Free only** to hide paid/trial providers.
 3. Tap **Save and check**. PalmForge checks the key and fetches the provider's model list.
 4. The key is encrypted and saved on your phone.
+5. To use another OpenAI-compatible service, choose **Custom** at the bottom of the provider list and enter its base URL and key.
 
 **Easiest free options:**
 
@@ -153,9 +158,9 @@ On the release page, tap the file named **`PalmForge-v0.22.apk`** (or the newest
 
 ### Step 4 — Pick a model and say hello
 
-1. At the top of the chat, tap the **model chip**.
-2. Turn on **Free only** if you want to see confirmed-free models.
-3. Pick a model.
+1. At the top of the chat, tap the **Choose a model** chip.
+2. Use **All**, **Free only** or **Custom**, or search by model name. Models are grouped by provider.
+3. Pick a model. (The **Providers** button in the picker jumps straight to provider settings.)
 4. Type a message like *"Explain what this app can do in 3 simple sentences"* and tap send.
 
 That is it — you are chatting with AI from your phone. 🎉
@@ -166,9 +171,9 @@ That is it — you are chatting with AI from your phone. 🎉
 
 ### 💬 Chat
 
-- **Model chip at the top:** shows the current model. Tap it to search models and switch providers.
-- **Free only:** filters the list to confirmed-free models.
-- **Drawer (☰):** start a new chat, switch chats, rename or archive them, and open all the other screens.
+- **Model chip at the top:** shows the current model. Tap it to search models, filter **All / Free only / Custom**, switch providers or jump to **Providers** settings. Models are grouped by provider, with free models first and OpenCode's own models in a separate section when the agent server is running.
+- **Custom endpoint:** add any OpenAI-compatible base URL under **Settings → Providers → Custom**; it also works with Agent mode.
+- **Drawer (☰):** start a new chat, search conversations, switch chats, rename or archive them, and open **Projects, Memory, Integrations, Messaging, Device, Phone** and **Settings**.
 - **Stop button:** while the AI is writing, the send button becomes a stop button.
 - **Mode pill (Chat / Agent):** choose **Chat** for normal conversation. Choose **Agent** to let OpenCode work on a coding project (needs Termux).
 - **Slash commands:** type `/` in the message box to see the list, for example `/help`, `/model`, `/remember`, `/phone`.
@@ -189,13 +194,48 @@ flowchart LR
 
 OpenCode Agent lets the AI inspect a real project folder, make edits, run commands and show you the changes.
 
-1. Install Termux and OpenCode — see [If you do NOT have Termux installed](#if-you-do-not-have-termux-installed).
-2. In PalmForge go to **Setup → OpenCode** and tap **Install OpenCode** if you have not installed it yet.
-3. Switch a chat to **Agent** (or open Setup and use **Start**).
-4. Send a message. When the agent wants to edit a file or run a command, an **approval card** appears. You can allow it once, allow that exact action always, or deny it.
-5. Use **Stop** to stop a run, or **Setup → Emergency stop** to stop everything at once.
+1. Install Termux and OpenCode — see [If you do NOT have Termux installed](#if-you-do-not-have-termux-installed). The **Set up Agent mode** wizard checks each step for you: Termux app, `RUN_COMMAND` permission, `allow-external-apps`, and OpenCode inside Termux/Debian.
+2. Switch a chat to **Agent** and tap **Start** (or **Restart** if the server is already running). The status line shows **Ready**, **Busy**, **Starting** or **Stopped**, plus how many tasks are running in other chats.
+3. Send a message. When the agent wants to edit a file or run a command, an **approval card** appears. You can allow it once, allow that exact action always, or deny it.
+4. Use **Stop** to stop a run, or **Settings → Security → Emergency stop** to stop everything at once.
 
-> **Be careful with approvals.** An AI can make mistakes. Read what an action will do before you allow it, especially commands and file changes. Only use "Always allow" for actions you truly trust.
+**Live view while the agent works:**
+
+- **Thoughts and reasoning** stream in live, with how long each thought took.
+- **Shell commands** stay visible with their newest output underneath; expand a tool row for the full output.
+- **Grouped tool steps** show summaries such as `1 thought, 1 tool` while the agent runs.
+- **Approval prompts** appear in the chat and as notifications when PalmForge is in the background.
+- **Parallel tasks:** up to **3** OpenCode tasks can run at once across different chats. The status line shows `N in other chats`; if two tasks use the same project folder, PalmForge warns that they could overwrite each other's edits.
+
+> **Be careful with approvals.** An AI can make mistakes. Read what an action will do before you allow it, especially commands and file changes. Only use "Always allow" for actions you truly trust. "Always allow" remembers only that exact action, never a whole category of actions.
+
+### ⚙️ Settings
+
+Settings is split into three tabs, with **App updates** at the bottom:
+
+- **Providers:** search providers, filter **Free only**, add or check keys, remove keys, and manage connected providers plus **Custom** OpenAI-compatible endpoints.
+- **Agent:** install/update OpenCode, stop the OpenCode server, view runtime supervisor states (Termux/OpenCode) and manage the encrypted GitHub token for Git operations.
+- **Security:** one-tap **Emergency stop**, saved approval rules with individual **Revoke** buttons, **Revoke all approvals**, and **Approval timeout**.
+
+**Approval timeout:** choose **5 min**, **15 min** or **60 min**, or enter any value from **1 to 1440 minutes** and tap **Save**. New approval requests expire after that time (default 2 minutes) and are denied rather than left waiting forever.
+
+### 🔔 Notifications
+
+PalmForge uses Android notifications for things that need your attention:
+
+- **Permission requests:** when an agent or tool needs approval while you are in another app.
+- **Finished tasks:** when an OpenCode task finishes, stops or fails to start.
+- **News and updates:** new GitHub releases and developer announcements (checked every few hours in the background when network is available).
+- **Agent running:** a low-priority foreground notice while an OpenCode task is active, so the process can keep watching for approvals and results.
+
+Android 13+ asks for notification permission after the setup screen. Notifications for approvals and finished tasks are cleared automatically when you return to the app; news notifications are kept until you dismiss them. Tap the persistent notice to return to PalmForge and stop the task.
+
+### ⬆️ In-app updates
+
+- PalmForge checks GitHub Releases for a newer version when the app opens (toggle **Check GitHub when the app opens** under **Settings → App updates**).
+- When a release is available, a banner appears above the chat and the **App updates** panel shows the version and release notes.
+- Tap **Update** (or **Check now** to check manually). The APK is downloaded from GitHub over HTTPS, its **SHA-256 checksum** is verified, and Android's own installer asks you to confirm the install.
+- If Android has not allowed installs from PalmForge yet, it opens the matching permission screen first. Updates signed with a different key (for example a local debug build) are rejected by Android.
 
 ### 📁 Projects (needs Termux)
 
@@ -204,7 +244,7 @@ The **Projects** screen keeps coding work organised in folders under `~/projects
 - **Create a project** from a blank folder or a template (Node, web, Python).
 - **Link a folder** from your phone's file picker, browse and edit files, and copy the folder into Termux.
 - **Sync** changes between your phone folder and Termux, with conflict checks.
-- **Git:** connect a GitHub token in Settings, then clone, pull, push and manage branches/remotes. The token is kept in the encrypted vault and never put in a URL or command line.
+- **Git:** connect a GitHub token in **Settings → Agent**, then clone, pull, push and manage branches/remotes. The token is kept in the encrypted vault and never put in a URL or command line.
 
 - **Run tests and builds** from the project screen, and follow them under **Jobs** and **Activity**.
 - **Export ZIP** to take a copy of your project with you.
@@ -241,7 +281,7 @@ Memory is PalmForge's notebook. The AI can remember things across chats.
 MCP lets the AI use extra remote tools (for example a documentation lookup service). Think of it as adding plugins.
 
 - Search the official MCP Registry, pick a curated server or add your own HTTPS endpoint.
-- Curated servers: **GitHub** (repositories, issues, pull requests; needs a personal access token) and **Context7** (library documentation).
+- Curated servers include **GitHub** (repositories, issues, pull requests; needs a personal access token), **Context7** (library documentation), **DeepWiki** (questions about public GitHub repos), **Microsoft Learn**, **Cloudflare Docs**, **Astro Docs**, **AWS Knowledge**, **Exa Search** (web search; free rate limit without a key) and **Hugging Face** (models, datasets and Spaces).
 - PalmForge shows the server's source, publisher and the exact URL before you install.
 - Each app (Chat, OpenCode, Telegram, WhatsApp) has its own permission switches, denied by default.
 - Only remote HTTPS servers are supported; local server programs are never downloaded or run.
@@ -343,6 +383,8 @@ flowchart TD
 
 **To enable the Termux features:**
 
+PalmForge's **Set up Agent mode** wizard walks through the same steps automatically when you first open the app or tap **Start** in Agent mode. It detects whether Termux is installed, asks for `RUN_COMMAND`, copies the `allow-external-apps` command to your clipboard, opens Termux, and then installs OpenCode. You can also do it by hand:
+
 1. Install **Termux from F-Droid**: <https://f-droid.org/packages/com.termux/>. (Avoid the outdated Play Store build.)
 2. Open Termux once. Copy and paste this line, then press Enter:
    ```bash
@@ -353,7 +395,7 @@ flowchart TD
    mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings
    ```
 4. In PalmForge open **Device mode → Termux** and tap **Grant** for `RUN_COMMAND`. If the button does not appear, allow it in Android **Settings → Apps → PalmForge → Additional permissions**.
-5. In PalmForge open **Setup → OpenCode** and tap **Install OpenCode**. It installs Debian and the OpenCode command-line tool inside Termux (or reuses an existing `opencode`).
+5. In PalmForge open **Settings → Agent** and tap **Install OpenCode**. It installs Debian and the OpenCode command-line tool inside Termux (or reuses an existing `opencode`).
 
 ---
 
@@ -378,16 +420,18 @@ flowchart LR
 
 - **Permission gate:** file writes, shell commands, MCP tool calls, app launches, APK installs, project operations and gateway actions all use the same approval system.
 - **Shell risk checks:** shell commands are analysed for risk as part of the permission system.
-- **Revocable approvals:** saved "Always allow" rules are listed in **Setup** and can be revoked one at a time or all at once.
-- **Emergency stop:** **Setup → Emergency stop** stops the current run, the OpenCode server and the messaging gateways, and denies any waiting approval.
+- **Revocable approvals:** saved "Always allow" rules and policies are listed in **Settings → Security** and can be revoked one at a time or all at once. "Always allow" covers only the exact request shown, never a category.
+- **Approval timeout:** requests wait for **1–1440 minutes** (default 2 minutes, changeable in **Settings → Security**). Expired requests are denied automatically.
+- **Emergency stop:** **Settings → Security → Emergency stop** stops the current run, the OpenCode server and the messaging gateways, and denies any waiting approval.
 - **Encrypted vault:** API keys, Git tokens, MCP tokens and messaging tokens are encrypted with an Android Keystore key (AES-GCM). They are not kept in plain settings.
 - **No secret leaks:** keys are never written to logs, audit records, notices, command arguments or `opencode.json`. Error messages redact tokens and passwords.
+- **Verified updates:** release APKs are downloaded over HTTPS, checked against the published SHA-256 checksum and verified by Android's package installer. A copy signed with another key is refused.
 - **Audit log:** sensitive actions are recorded on your phone so you can review what happened.
 - **Messaging safety:** only paired Telegram chats or WhatsApp numbers get replies. Unknown senders get at most one rate-limited message pointing to `/pair`. You can revoke a peer or all peers at any time.
 - **Path protection:** project tools refuse paths that try to escape outside the project folder.
-- **No tracking:** PalmForge has no analytics, no ads and no telemetry. It only contacts AI providers and services you configure.
+- **No tracking:** PalmForge has no analytics, no ads and no telemetry. It only contacts AI providers and services you configure, GitHub for update/news checks, and any MCP server or announcement link you use.
 
-**Honest limits:** AI models can be wrong or make mistakes. Review approvals before allowing them. Free-tier limits and prices are set by the providers, not PalmForge. Gateways run while the app process is alive; Android may stop them if you close the app. Chats and notes are stored only on this phone — uninstalling the app removes them.
+**Honest limits:** AI models can be wrong or make mistakes. Review approvals before allowing them. Free-tier limits and prices are set by the providers, not PalmForge. Gateways and agent tasks run while the app process is alive; Android may stop tasks when the process is killed (a low-priority notice is shown while an agent task runs). Chats and notes are stored only on this phone — uninstalling the app removes them.
 
 ---
 
@@ -403,7 +447,10 @@ flowchart LR
 | **`Termux is not installed`** | Install Termux from F-Droid and follow [these steps](#if-you-do-not-have-termux-installed). Chat mode works without it. |
 | **Termux says `RUN_COMMAND` permission denied** | Open **Device mode → Termux → Grant**, or Android **Settings → Apps → PalmForge → Additional permissions** and allow `RUN_COMMAND`. |
 | **Termux says `allow-external-apps` is missing** | Open Termux and run the `mkdir -p ~/.termux ... termux-reload-settings` command from [the Termux steps](#if-you-do-not-have-termux-installed). |
-| **OpenCode will not start** | Check that Termux is installed, `RUN_COMMAND` is granted, `allow-external-apps=true` is set, and **Setup → Install OpenCode** finished. Then tap **Start** again. |
+| **OpenCode will not start** | Check that Termux is installed, `RUN_COMMAND` is granted, `allow-external-apps=true` is set, and **Settings → Agent → Install OpenCode** finished. Then tap **Start** again, or use the **Set up Agent mode** wizard. |
+| **No notifications arrive** | Allow notifications for PalmForge in Android **Settings → Apps → PalmForge → Notifications** (Android 13+ asks after the setup screen). Approval and finished-task alerts are suppressed while PalmForge is open on screen. |
+| **An approval says it expired** | Approval requests time out and are denied after the configured wait. Increase **Settings → Security → Approval timeout** (1–1440 minutes) and send the request again. |
+| **Update says Android refused the update** | The installed copy was signed with a different key (for example a local debug build). Install a release-signed APK from GitHub Releases once, then in-app updates work normally. |
 | **Telegram bot does not reply** | In **Messaging → Telegram** make sure status says **Running** and your chat is paired with `/pair CODE`. Keep PalmForge alive in the background; Android may stop gateways when the process is killed. |
 | **Telegram says OpenCode is not running** | Send `/startopencode` in chat while Termux is set up, or pick one of your connected provider models instead. |
 | **WhatsApp does not receive messages** | Receiving needs the HTTPS relay from [docs/MESSAGING.md](docs/MESSAGING.md). Without it, WhatsApp is "sending only". |
@@ -411,7 +458,7 @@ flowchart LR
 | **I want to remove a key** | In **Settings** open the provider and tap **Remove**, or send `/disconnect <provider>` / use `/keys` on Telegram. |
 | **Does PalmForge cost money?** | PalmForge is free and open source. AI providers have their own prices and free limits. Use **Free only** models to stay free. |
 | **Is my data sent to a PalmForge server?** | No — there is no PalmForge server. Messages go only to the AI provider or service you configured. Chats disappear if you uninstall the app. |
-| **Where do I see what the AI did?** | Sensitive actions are recorded in the audit log shown in the project's timeline; approval rules are listed in **Setup**. |
+| **Where do I see what the AI did?** | Sensitive actions are recorded in the audit log shown in the project's timeline; approval rules are listed in **Settings → Security**. |
 
 ---
 
@@ -510,13 +557,17 @@ Add four repository secrets (**Settings → Secrets and variables → Actions**,
 | `KEY_ALIAS` | key alias (e.g. `palmforge`) |
 | `KEY_PASSWORD` | key password |
 
-Then publish a release:
+Then publish a release (the APK version and version code come from the tag):
 
 ```bash
-git tag v0.21 && git push origin v0.21
+git tag v0.25 && git push origin v0.25
 ```
 
 For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_PASSWORD`, `PALMFORGE_KEY_ALIAS` and `PALMFORGE_KEY_PASSWORD` and run `./gradlew assembleRelease`. Without them the workflow still builds the debug APK, and tag releases fail with a reminder to add the secrets.
+
+### Sending an announcement
+
+[`.github/workflows/send-notification.yml`](.github/workflows/send-notification.yml) is a manual workflow (**Actions → Send notification → Run workflow**). Enter a title, message and optional HTTPS link; it appends the announcement to [`announcements.json`](announcements.json) on `main`. Installed apps check that file every few hours and show new announcements as notifications (a fresh install shows only the latest one).
 
 ### Tech stack
 
@@ -524,46 +575,56 @@ For a local signed release build, set `PALMFORGE_KEYSTORE`, `PALMFORGE_KEYSTORE_
 - **UI:** Jetpack Compose + Material 3 (single activity)
 - **Platform:** Android minSdk 26, targetSdk/compileSdk 35
 - **Storage:** SQLite (`Store`, additive migrations to v9, FTS5 for memory with LIKE fallback) + Android Keystore AES-GCM vault + SharedPreferences for non-secret state
-- **Networking:** `HttpURLConnection` against OpenAI-compatible APIs, OpenCode's local HTTP/SSE server, Telegram Bot API, WhatsApp Graph API and MCP Streamable HTTP
-- **Agent runtime:** Termux `RUN_COMMAND` service; OpenCode 2.x; `assets/project.sh` for workspace and Git operations
+- **Networking:** `HttpURLConnection` against OpenAI-compatible APIs, OpenCode's local HTTP/SSE server, Telegram Bot API, WhatsApp Graph API, MCP Streamable HTTP, GitHub Releases API and `announcements.json`
+- **Agent runtime:** Termux `RUN_COMMAND` service; OpenCode 2.x; live OpenCode event stream; parallel tasks (up to 3 chats); `assets/project.sh` for workspace and Git operations
+- **Background work:** Android `JobScheduler` for news/update checks and a foreground `dataSync` service while agent tasks run
+- **Updates:** GitHub latest-release check, SHA-256 verification, Android `PackageInstaller` session
 - **WhatsApp relay:** Cloudflare Worker (`relay/whatsapp-relay.js`) with KV inbox
-- **Tests:** JUnit 4, 89 JVM tests (plus 9 Node relay tests) covering approvals, permissions, shell risk, MCP, memory, messaging, credentials, ZIP import, Android hardening, device logic and helpers
+- **Tests:** JUnit 4, 209 JVM tests (plus 9 Node relay tests) covering approvals and timeouts, permissions, shell risk, MCP, memory, messaging, credentials, ZIP import, Android hardening, device logic, parallel runs, updater parsing and announcements
 
 ### Project layout
 
 ```
 app/src/main/java/dev/aienv/
-  MainActivity.kt   ChatModel, chat/agent/gateway orchestration, setup
-  Ui.kt             App shell, drawer, chat, model picker, approvals
-  Catalog.kt        Provider catalogue and cost status
+  MainActivity.kt   ChatModel, chat/agent/gateway orchestration, parallel runs
+  Ui.kt             App shell, drawer, chat, model picker, settings tabs, approvals
+  Catalog.kt        Provider catalogue (including Custom) and cost status
   Provider.kt       OpenAI-compatible HTTP + SSE client
-  Agent.kt          OpenCode server lifecycle, live events, sessions
+  Agent.kt          OpenCode server lifecycle, live events, thoughts/output, sessions
+  AgentSetup.kt     Guided Termux / permission / OpenCode setup wizard
+  Runs.kt           Parallel agent limits, session tree, task error helpers
   OpenCode.kt       OpenCode installer in Termux
   Termux.kt         Termux RUN_COMMAND bridge
   Data.kt           SQLite store, migrations, keystore-backed Settings
   Platform.kt       Permission engine, redaction, jobs, audit, supervisor
+  Notify.kt         Notification channels, foreground agent service, news job
+  Announcements.kt  Developer announcement parsing
+  Updater.kt / Updates.kt  In-app update check, checksum verification, installer
   Projects.kt / ProjectUi.kt   Projects, SAF workspace bridge, Git
-  Mcp.kt / McpUi.kt MCP registry, client, per-app permissions
+  Mcp.kt / McpUi.kt MCP registry, curated servers, client, per-app permissions
   Memory.kt / MemoryUi.kt      Memory store, retrieval, screen, export
   Messaging.kt / MessagingUi.kt  Telegram, WhatsApp, commands, pairing
   Device.kt / DeviceUi.kt      Device capabilities and diagnostics
   Phone.kt          Live phone stats gauges and charts
   Workspace.kt / WorkspaceSync.kt  SAF sync and conflicts
-  Context.kt, Commands.kt, Markdown.kt, Theme.kt, Transcript.kt
+  Context.kt, Commands.kt, Markdown.kt, MarkdownView.kt, Theme.kt, Transcript.kt
 app/src/main/assets/project.sh   Termux workspace + Git helper
+app/src/test/java/dev/aienv/     JVM unit tests (209)
+announcements.json               Announcements shown in the app's news channel
+.github/workflows/               APK build/release and send-notification workflows
 relay/                           WhatsApp Cloud API relay (Cloudflare Worker)
-docs/                            Messaging guide and assets
+docs/                            Guides, assets and screenshots
 ```
 
 ### Status and testing
 
-**Version 0.21** — all six planned stages (shared foundation + five modules) are implemented. The 0.20 debug APK was smoke-tested on a OnePlus CPH2381 (Android 14 / API 34); the 0.21 release passed all 55 JVM unit tests and the signed-release workflow.
+**Version 0.25** — the latest release includes the code editor, parallel OpenCode tasks, live agent thoughts and streamed command output, an in-app update installer, guided agent setup, notifications and announcements. Debug APKs are smoke-tested on a OnePlus CPH2381 (Android 14 / API 34); each release is built, signed, tested and verified by the GitHub Actions workflow.
 
 Honest limits:
 
-- **89 JVM unit tests pass** (`./gradlew testDebugUnitTest`) and **9 relay tests pass** (`node --test relay/whatsapp-relay.test.mjs`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
+- **209 JVM unit tests pass** (`./gradlew testDebugUnitTest`) and **9 relay tests pass** (`node --test relay/whatsapp-relay.test.mjs`); UI and Android-specific code is verified by compilation and on-device smoke tests, not instrumented tests.
 - **Not yet exercised with live credentials:** live Telegram inline-button taps and key updates from chat (parsing, menus and callbacks are unit-tested), MCP discovery and tool calls, SAF sync, APK installer, app-launch approval, project Git operations, Obsidian export, and real provider key validation flows.
-- Gateways run inside the app process (no foreground service yet), so Android may stop them when the app is closed.
+- Gateways run inside the app process (no foreground service for gateways yet), so Android may stop them when the app is closed. Agent tasks start a foreground `dataSync` service while running, which is still subject to Android 15 foreground-service time limits.
 - OpenCode's Android support depends on the Termux/Debian environment; Android does not allow reading per-core CPU usage, so CPU load uses the 1-minute load average divided by core count.
 - Custom providers require a base URL and must be added in Settings (not via chat).
 
@@ -574,6 +635,7 @@ Honest limits:
 ## Documentation
 
 - [Messaging setup guide](docs/MESSAGING.md) — Telegram bot and WhatsApp Cloud API + relay instructions
+- [Announcements workflow](.github/workflows/send-notification.yml) — send an in-app notification to every PalmForge user
 
 ## License
 
