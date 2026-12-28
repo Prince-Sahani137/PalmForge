@@ -5,6 +5,12 @@
       "title": "Test notification",
       "body": "Test notification from PalmForge — if you see this, custom notifications are working.",
       "url": "https://github.com/Prince-Sahani137/PalmForge/releases/latest"
+    },
+    {
+      "id": 1798471215,
+      "title": "Test v0.27 notification",
+      "body": "If you see this after opening the app, launch-time announcements work.",
+      "url": ""
     }
   ]
 }
