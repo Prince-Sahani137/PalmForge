@@ -1,3 +1,10 @@
 {
-  "notifications": []
+  "notifications": [
+    {
+      "id": 1798469707,
+      "title": "Test notification",
+      "body": "Test notification from PalmForge — if you see this, custom notifications are working.",
+      "url": "https://github.com/Prince-Sahani137/PalmForge/releases/latest"
+    }
+  ]
 }
